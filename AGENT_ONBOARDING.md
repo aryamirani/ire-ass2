@@ -32,22 +32,45 @@ python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-**Data**: `data/` is entirely gitignored (per the assignment's own git policy), so a fresh
-clone has none. Assignment 1 was *individual* work, so your user has their own separate A1
-checkout with their own processed MIND/EB-NeRD feature store - point this repo at *that*,
-not at anything belonging to Arya:
+**Data - IMPORTANT, read this carefully:** `data/` is entirely gitignored (per the
+assignment's own git policy), so a fresh clone has none, and you have to build it yourself.
+Assignment 1 was individual work, so your user *also* has their own separate A1 submission -
+**do not use it for this repo.** All of A2's Q1-Q3 code was built and validated against the
+schema/temporal-split/column-naming choices made in **Arya's specific A1 pipeline**
+(`https://github.com/aryamirani/ire_ass1` - your user has been added as a collaborator there
+specifically so you can get this). Two individually-written A1 pipelines will have made
+different, incompatible choices even parsing the exact same public dataset (different split
+boundaries, different column names/types, maybe different history-window handling) - if you
+build the feature store with your user's own A1 code instead of Arya's, you will effectively
+be doing a different assignment that happens to share a filename, and nothing in `src/`
+here is guaranteed to work against it, even if it doesn't immediately error.
+
+MIND and EB-NeRD themselves are the same public datasets either way (download them yourself
+from the URLs in `A2.pdf` section "Part 0: Datasets & Setup", or once you've cloned
+`ire_ass1` below, its own `README.md`/`setup_data.sh` - no need to get the raw files from
+Arya directly, they're public),
+but the **code that turns raw files into `data/processed/`** must be Arya's
+`ire_ass1/src/data/build_pipeline.py`, run by you, on your own downloaded raw files:
 
 ```bash
-ln -s /path/to/your/own/ass1/data/raw data/raw          # optional, not directly read by this repo's code
-ln -s /path/to/your/own/ass1/data/processed data/processed
+git clone https://github.com/aryamirani/ire_ass1.git ../ire_ass1_arya   # or wherever
+cd ../ire_ass1_arya
+# download MIND-small/demo + EB-NeRD demo/small into data/raw/ (see its own README/setup_data.sh)
+python -m venv venv && source venv/bin/activate && pip install -r requirements.txt
+python src/data/build_pipeline.py     # produces data/processed/{mind,ebnerd}/*.parquet
+
+cd ../ire_ass2   # back in this repo
+ln -s ../ire_ass1_arya/data/raw data/raw          # optional, not directly read by this repo's code
+ln -s ../ire_ass1_arya/data/processed data/processed
 ```
 
-If you don't have a working A1 output handy, `HANDOFF.md`'s "How to reproduce" section lists
-the exact schema `src/features/build_features.py` expects, so you can point this at whatever
-processed MIND/EB-NeRD parquet files you do have, from any source, as long as the columns
-match.
+If for some reason you can't get Arya's A1 pipeline running, `HANDOFF.md`'s "How to
+reproduce" section lists the exact schema `src/features/build_features.py` expects, so you
+could in principle reshape your own A1 output to match it - but that's a fallback, not the
+first thing to try. Talk to Arya before going that route.
 
-Then verify the whole thing actually works before changing anything:
+Once `data/processed/` is in place (from Arya's pipeline), verify the whole thing actually
+works before changing anything:
 
 ```bash
 python -m src.features.build_features        # ~5 min on small/demo-scale data, writes data/features/

@@ -45,8 +45,10 @@ local dev/debugging. Status and what you need to know:
   my Ada session for this - I'll report the actual numbers once the run finishes or fails, and
   either way the results/logs get pulled back into this repo or the handoff doc, not left
   stranded on the cluster under my account. If *you* later want to run something large-scale
-  yourself (e.g. for Q4's serving benchmark), you'd do that under your own Ada account with
-  your own A1's raw/processed data - same `scripts/run_large_pipeline.slurm` pattern, just
+  yourself (e.g. for Q4's serving benchmark), you'd do that under your own Ada account - but
+  same rule as local dev applies: run **my** A1 pipeline (`ire_ass1/src/data/build_pipeline.py`)
+  against your own downloaded raw MIND/EB-NeRD files to get a compatible `data/processed/`,
+  not your own A1 code. Same `scripts/run_large_pipeline.slurm` pattern otherwise, just
   adjust the symlink targets and check your own QOS limits first (`sacctmgr show assoc
   user=<your-ada-username> format=qos`) since they might differ from mine.
 - **Why this shouldn't cause you merge conflicts**: Q1-Q3 (`src/features/`, `src/models/`,
@@ -139,28 +141,41 @@ local dev/debugging. Status and what you need to know:
 **Important for whoever's picking this up on a different machine**: `data/` is entirely
 gitignored (per Q8's policy) and the `data/raw`/`data/processed` symlinks are gitignored too -
 they only exist on my machine, they are NOT in the git history. A fresh `git clone` gives you
-`src/`, `tests/`, and no data at all. Since A1 was individual work, you have your **own**
-separate A1 checkout with your own `data/processed/{mind,ebnerd}/*.parquet` files somewhere -
-point this repo at *that*, not at mine. Two ways to do it:
+`src/`, `tests/`, and no data at all.
+
+**CORRECTION (this used to say "use your own separate A1 checkout" - that was wrong, ignore
+any earlier version of this doc that said that):** A1 was individual work, so Samarth has his
+own separate A1 submission too - **do not use it for A2.** All of this repo's Q1-Q3 code was
+built and tested against the specific schema, temporal-split boundaries, and column choices
+made in **my (Arya's) A1 pipeline**, not the generic MIND/EB-NeRD format. Two independently
+written A1 pipelines parsing the exact same public dataset will still make different choices
+(split cutoffs, column names/types, how history windows get built) - running this repo's
+feature engineering against a differently-shaped processed store risks silent, hard-to-spot
+bugs at best and a completely different assignment at worst. Samarth's been added as a
+collaborator on `https://github.com/aryamirani/ire_ass1` specifically so he can pull my
+pipeline code and run it himself:
 
 ```bash
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 
-# option A: symlink your own a1 checkout's output (fastest, what I did)
-ln -s /path/to/your/ass1/data/raw data/raw
-ln -s /path/to/your/ass1/data/processed data/processed
+# get MY a1 pipeline code (not your own a1), then run it against your own downloaded
+# raw MIND/EB-NeRD files (same public datasets, doesn't matter who downloads them) to get
+# a data/processed/ that actually matches what this repo's code expects
+git clone https://github.com/aryamirani/ire_ass1.git /path/to/somewhere/ire_ass1_arya
+cd /path/to/somewhere/ire_ass1_arya
+# download data/raw/{mind,ebnerd} per its own README.md / setup_data.sh, then:
+python -m venv venv && source venv/bin/activate && pip install -r requirements.txt
+python src/data/build_pipeline.py
 
-# option B: just copy the parquet files if you don't want a symlink
-mkdir -p data/processed
-cp -r /path/to/your/ass1/data/processed/* data/processed/
-# (data/raw isn't actually read by anything in this repo directly - only data/processed is -
-# so you can skip linking data/raw unless you later add code that needs the raw zips)
+# back in ire-ass2:
+ln -s /path/to/somewhere/ire_ass1_arya/data/raw data/raw
+ln -s /path/to/somewhere/ire_ass1_arya/data/processed data/processed
 ```
 
-`build_features.py` expects this exact schema in `data/processed/<dataset>/`, produced by a1's
-`src/data/build_pipeline.py` - if your a1 output doesn't look like this (e.g. different column
-names), you'll need to adjust `src/features/behavioural.py`'s column references:
+`build_features.py` expects this exact schema in `data/processed/<dataset>/`, produced by
+**my** `src/data/build_pipeline.py` - if what you end up with doesn't look like this, you
+probably ran the wrong pipeline (double check it's my repo, not your own):
 - `mind/{train,val,test}_interactions.parquet`: columns `impression_id, user_id, time, history, impressions`
 - `mind/articles.parquet`: needs `article_id, category, title, abstract`
 - `ebnerd/{train,val,test}_interactions.parquet`: needs `impression_id, user_id, impression_time, article_ids_inview, article_ids_clicked, session_id`
