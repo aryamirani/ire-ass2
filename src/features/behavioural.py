@@ -28,6 +28,14 @@ import polars as pl
 MIND_HALF_LIFE_POSITIONS = 10.0   # decay half-life in "clicks back" (no timestamps in MIND history)
 EBNERD_HALF_LIFE_HOURS = 24.0     # decay half-life in hours (EB-NeRD history has real timestamps)
 
+# how many impressions' worth of python dicts to accumulate before flushing into a
+# compact polars DataFrame and starting a fresh list. without this, a single giant
+# python list of row-dicts for something like ebnerd_large's 10.8M-impression train
+# split (~120M candidate rows) would plausibly need 60-100+ GB of transient memory
+# just holding dict objects, before conversion even starts - this bounds that to one
+# chunk at a time. the final table is unaffected, this is purely a memory fix.
+CHUNK_IMPRESSIONS = 50_000
+
 
 def _decay_weight(distance: float, half_life: float) -> float:
     if distance < 0:
@@ -74,7 +82,9 @@ def build_mind_candidate_table(
 ) -> pl.DataFrame:
     cat_map = dict(zip(articles_df.get_column("article_id").to_list(), articles_df.get_column("category").to_list()))
 
+    chunks = []
     rows = []
+    impressions_in_chunk = 0
     for impression_id, user_id, imp_time, history, impressions in df.select(
         ["impression_id", "user_id", "time", "history", "impressions"]
     ).iter_rows():
@@ -116,7 +126,15 @@ def build_mind_candidate_table(
                 "position_in_impression": pos,
             })
 
-    return pl.DataFrame(rows)
+        impressions_in_chunk += 1
+        if impressions_in_chunk >= CHUNK_IMPRESSIONS:
+            chunks.append(pl.DataFrame(rows))
+            rows = []
+            impressions_in_chunk = 0
+
+    if rows or not chunks:
+        chunks.append(pl.DataFrame(rows))
+    return pl.concat(chunks)
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +172,9 @@ def build_ebnerd_candidate_table(
     df = df.sort("impression_time")
     session_seen: Dict[int, int] = defaultdict(int)
 
+    chunks = []
     rows = []
+    impressions_in_chunk = 0
     for impression_id, user_id, imp_time, inview, clicked, session_id in df.select(
         ["impression_id", "user_id", "impression_time", "article_ids_inview", "article_ids_clicked", "session_id"]
     ).iter_rows():
@@ -209,4 +229,12 @@ def build_ebnerd_candidate_table(
                 "position_in_impression": pos,
             })
 
-    return pl.DataFrame(rows)
+        impressions_in_chunk += 1
+        if impressions_in_chunk >= CHUNK_IMPRESSIONS:
+            chunks.append(pl.DataFrame(rows))
+            rows = []
+            impressions_in_chunk = 0
+
+    if rows or not chunks:
+        chunks.append(pl.DataFrame(rows))
+    return pl.concat(chunks)
