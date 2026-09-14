@@ -1,0 +1,218 @@
+"""
+Q2, Q3, Q5 all live here: trains the reranker variants needed for the
+ablation, scores the val split, and reports the full metric suite with
+slicing and bootstrap CIs.
+
+variants compared:
+  - bm25         : stage-1 lexical score used directly as the ranking score (the "before")
+  - minimal      : GBDT trained on retrieval + article features only (ablation control,
+                   i.e. a reranker that does NOT see click-history/session features)
+  - full         : GBDT trained on retrieval + article + behavioural features (the "after" /
+                   our principled improvement - this is what Q3 claims a gain for)
+  - with_position: full + position_in_impression, which is NOT available at serving time
+                   before you've ranked the list. included only to demonstrate the Q9
+                   requirement ("report metrics with and without features unavailable at
+                   serving time") - never used for the real submission.
+
+usage: python -m src.evaluation.evaluate_reranker mind
+       python -m src.evaluation.evaluate_reranker ebnerd
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from src.evaluation.metrics import (
+    bootstrap_confidence_intervals,
+    catalog_coverage,
+    category_diversity,
+    evaluate_ranking,
+    novelty_score,
+    paired_bootstrap_ci,
+)
+from src.models.reranker import (
+    ARTICLE_FEATURES,
+    BEHAVIOURAL_FEATURES_EBNERD,
+    BEHAVIOURAL_FEATURES_MIND,
+    RETRIEVAL_FEATURES,
+    UNSAFE_FEATURES,
+    score_candidates,
+    train_reranker,
+)
+
+FEATURES_DIR = Path("data/features")
+
+
+def _per_impression_metrics(df: pl.DataFrame, score_col: str):
+    """returns dict of metric name -> list of per-impression values, plus per-impression
+    cold/warm and head/tail slice tags so callers can slice without recomputing."""
+    metrics = {"AUC": [], "MRR": [], "nDCG@5": [], "nDCG@10": []}
+    is_cold = []
+    is_head = []
+    impression_ids = []
+
+    # over half the catalog has zero train-set clicks, so a straight median is 0 and
+    # ">= median" is trivially true for everyone. use the 80th percentile of the DISTINCT
+    # article popularity distribution instead - standard long-tail head/tail split.
+    unique_pop = df.select(["article_id", "candidate_popularity"]).unique().get_column("candidate_popularity")
+    head_threshold = unique_pop.quantile(0.8)
+
+    for impression_id, group in df.group_by("impression_id", maintain_order=True):
+        y_true = group.get_column("label").to_numpy()
+        if len(y_true) < 2 or y_true.sum() == 0:
+            continue
+        y_score = group.get_column(score_col).to_numpy()
+
+        m = evaluate_ranking(y_true.astype(np.int32), y_score.astype(np.float64))
+        for k, v in m.items():
+            metrics[k].append(v)
+
+        n_hist = group.get_column("click_count_history")[0]
+        is_cold.append(n_hist <= 3)
+
+        clicked_pop = group.filter(pl.col("label") == 1).get_column("candidate_popularity")
+        clicked_pop_val = clicked_pop[0] if clicked_pop.len() > 0 else 0
+        is_head.append(clicked_pop_val >= head_threshold)
+
+        impression_ids.append(impression_id)
+
+    return metrics, is_cold, is_head, impression_ids
+
+
+def _report_metrics_with_ci(name: str, metrics: dict):
+    print(f"\n--- {name} ---")
+    out = {}
+    for metric_name, values in metrics.items():
+        if not values:
+            continue
+        mean, lo, hi = bootstrap_confidence_intervals(values, num_samples=500)
+        print(f"{metric_name:10s}: {mean:.4f}  [95% CI {lo:.4f}, {hi:.4f}]  (n={len(values)})")
+        out[metric_name] = {"mean": mean, "ci_lower": lo, "ci_upper": hi, "n": len(values)}
+    return out
+
+
+def _slice_report(label: str, metrics: dict, mask: list):
+    sliced = {k: [v for v, m in zip(vals, mask) if m] for k, vals in metrics.items()}
+    return _report_metrics_with_ci(label, sliced)
+
+
+def run(dataset: str):
+    ds_dir = FEATURES_DIR / dataset
+    train_path = ds_dir / "train_candidates.parquet"
+    val_path = ds_dir / "val_candidates.parquet"
+    if not train_path.exists() or not val_path.exists():
+        print(f"features not found for {dataset}, run `python -m src.features.build_features` first")
+        return
+
+    print(f"loading {dataset} candidate tables...")
+    train_df = pl.read_parquet(train_path)
+    val_df = pl.read_parquet(val_path)
+
+    behavioural_features = BEHAVIOURAL_FEATURES_MIND if dataset == "mind" else BEHAVIOURAL_FEATURES_EBNERD
+    minimal_features = RETRIEVAL_FEATURES + ARTICLE_FEATURES
+    full_features = minimal_features + behavioural_features
+    unsafe_features = full_features + UNSAFE_FEATURES
+
+    print("training 'minimal' reranker (retrieval + article features only)...")
+    model_minimal = train_reranker(train_df, minimal_features)
+    print("training 'full' reranker (+ behavioural/session features)...")
+    model_full = train_reranker(train_df, full_features)
+    print("training 'with_position' reranker (+ serving-unavailable position feature, for q9)...")
+    model_unsafe = train_reranker(train_df, unsafe_features)
+
+    val_df = val_df.with_columns([
+        pl.Series("score_bm25", val_df.get_column("bm25_score").to_numpy()),
+        pl.Series("score_minimal", score_candidates(model_minimal, val_df, minimal_features)),
+        pl.Series("score_full", score_candidates(model_full, val_df, full_features)),
+        pl.Series("score_with_position", score_candidates(model_unsafe, val_df, unsafe_features)),
+    ])
+
+    results = {"dataset": dataset, "variants": {}}
+
+    variant_metrics = {}
+    for variant, col in [
+        ("bm25_baseline", "score_bm25"),
+        ("reranker_minimal", "score_minimal"),
+        ("reranker_full", "score_full"),
+        ("reranker_with_position_UNSAFE", "score_with_position"),
+    ]:
+        metrics, is_cold, is_head, impression_ids = _per_impression_metrics(val_df, col)
+        variant_metrics[variant] = (metrics, is_cold, is_head, impression_ids)
+        results["variants"][variant] = _report_metrics_with_ci(variant, metrics)
+
+    # Q3: statistical significance of the claimed gain (full reranker vs bm25 baseline)
+    print("\n=== Q3: paired bootstrap CI, reranker_full vs bm25_baseline ===")
+    bm25_metrics = variant_metrics["bm25_baseline"][0]
+    full_metrics = variant_metrics["reranker_full"][0]
+    ci_report = {}
+    for metric_name in ["AUC", "MRR", "nDCG@5", "nDCG@10"]:
+        diff, lo, hi = paired_bootstrap_ci(bm25_metrics[metric_name], full_metrics[metric_name], num_samples=1000)
+        excludes_zero = lo > 0 or hi < 0
+        print(f"{metric_name:10s} gain: {diff:+.4f}  [95% CI {lo:+.4f}, {hi:+.4f}]  excludes zero: {excludes_zero}")
+        ci_report[metric_name] = {"gain": diff, "ci_lower": lo, "ci_upper": hi, "excludes_zero": excludes_zero}
+    results["gain_full_vs_bm25"] = ci_report
+
+    # Q3 ablation: how much of that gain is actually from the behavioural features specifically
+    print("\n=== Q3 ablation: paired bootstrap CI, reranker_full vs reranker_minimal ===")
+    minimal_metrics = variant_metrics["reranker_minimal"][0]
+    ablation_report = {}
+    for metric_name in ["AUC", "MRR", "nDCG@5", "nDCG@10"]:
+        diff, lo, hi = paired_bootstrap_ci(minimal_metrics[metric_name], full_metrics[metric_name], num_samples=1000)
+        excludes_zero = lo > 0 or hi < 0
+        print(f"{metric_name:10s} gain: {diff:+.4f}  [95% CI {lo:+.4f}, {hi:+.4f}]  excludes zero: {excludes_zero}")
+        ablation_report[metric_name] = {"gain": diff, "ci_lower": lo, "ci_upper": hi, "excludes_zero": excludes_zero}
+    results["gain_full_vs_minimal_behavioural_ablation"] = ablation_report
+
+    # Q9: what happens if we'd accidentally trained on the serving-unavailable position feature
+    print("\n=== Q9: reranker_with_position_UNSAFE vs reranker_full (position feature leakage check) ===")
+    unsafe_metrics = variant_metrics["reranker_with_position_UNSAFE"][0]
+    leak_report = {}
+    for metric_name in ["AUC", "MRR", "nDCG@5", "nDCG@10"]:
+        diff, lo, hi = paired_bootstrap_ci(full_metrics[metric_name], unsafe_metrics[metric_name], num_samples=1000)
+        print(f"{metric_name:10s} inflation from position feature: {diff:+.4f}  [95% CI {lo:+.4f}, {hi:+.4f}]")
+        leak_report[metric_name] = {"inflation": diff, "ci_lower": lo, "ci_upper": hi}
+    results["position_feature_inflation"] = leak_report
+
+    # Q5: slices on the full reranker
+    print("\n=== Q5: slicing (reranker_full) ===")
+    metrics, is_cold, is_head, _ = variant_metrics["reranker_full"]
+    results["slices"] = {
+        "cold_start": _slice_report("cold-start (<=3 clicks)", metrics, is_cold),
+        "warm": _slice_report("warm (>3 clicks)", metrics, [not c for c in is_cold]),
+        "head_articles": _slice_report("head articles (top 20% popularity)", metrics, is_head),
+        "tail_articles": _slice_report("tail articles (bottom 80% popularity)", metrics, [not h for h in is_head]),
+    }
+
+    # Q5: beyond-accuracy metrics on top-5 lists from the full reranker
+    print("\n=== Q5: beyond-accuracy metrics (top-5, reranker_full) ===")
+    train_popularity = dict(zip(train_df.get_column("article_id").to_list(), train_df.get_column("candidate_popularity").to_list()))
+    total_interactions = sum(train_popularity.values()) or 1
+    total_catalog = train_df.get_column("article_id").n_unique()
+
+    novelty_vals = []
+    all_top5_ids = []
+    for impression_id, group in val_df.sort("score_full", descending=True).group_by("impression_id", maintain_order=True):
+        top5 = group.sort("score_full", descending=True).head(5).get_column("article_id").to_list()
+        novelty_vals.append(novelty_score(top5, train_popularity, total_interactions))
+        all_top5_ids.extend(top5)
+
+    novelty_mean, novelty_lo, novelty_hi = bootstrap_confidence_intervals(novelty_vals, num_samples=500)
+    coverage = catalog_coverage(all_top5_ids, total_catalog)
+    print(f"novelty   : {novelty_mean:.4f}  [95% CI {novelty_lo:.4f}, {novelty_hi:.4f}]")
+    print(f"coverage  : {coverage:.4f}  ({len(set(all_top5_ids))} / {total_catalog} articles ever shown in top-5)")
+    results["beyond_accuracy"] = {
+        "novelty": {"mean": novelty_mean, "ci_lower": novelty_lo, "ci_upper": novelty_hi},
+        "coverage": coverage,
+    }
+
+    out_path = Path(f"data/features/{dataset}_reranker_report.json")
+    out_path.write_text(json.dumps(results, indent=2, default=float))
+    print(f"\nfull report written to {out_path}")
+
+
+if __name__ == "__main__":
+    dataset = sys.argv[1] if len(sys.argv) > 1 else "mind"
+    run(dataset)
