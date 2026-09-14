@@ -125,6 +125,28 @@ def novelty_score(recommended_ids: List[str], popularity: Dict[str, int], total_
     return float(np.mean(scores))
 
 
+def category_diversity(categories: List[str]) -> float:
+    """
+    Intra-list diversity proxy using article category instead of dense embeddings
+    (we don't keep BERT/word2vec vectors in the processed feature store for a2,
+    so this trades some resolution for not having to reload multi-hundred-MB
+    embedding artifacts just for one beyond-accuracy metric). Fraction of
+    pairs in the list with differing categories.
+    """
+    cats = [c for c in categories if c is not None]
+    if len(cats) < 2:
+        return 0.0
+    n = len(cats)
+    diff_pairs = 0
+    total_pairs = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            total_pairs += 1
+            if cats[i] != cats[j]:
+                diff_pairs += 1
+    return diff_pairs / total_pairs if total_pairs else 0.0
+
+
 def catalog_coverage(all_recommended_ids: List[str], total_catalog_size: int) -> float:
     """
     Fraction of the article catalog that shows up at least once across all served recommendations.
