@@ -16,10 +16,11 @@ variants compared:
 
 usage: python -m src.evaluation.evaluate_reranker mind
        python -m src.evaluation.evaluate_reranker ebnerd
+       python -m src.evaluation.evaluate_reranker ebnerd --features-dir data/features_large --out-dir data/features_large
 """
 
+import argparse
 import json
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -43,7 +44,6 @@ from src.models.reranker import (
     train_reranker,
 )
 
-FEATURES_DIR = Path("data/features")
 
 
 def _per_impression_metrics(df: pl.DataFrame, score_col: str):
@@ -99,12 +99,12 @@ def _slice_report(label: str, metrics: dict, mask: list):
     return _report_metrics_with_ci(label, sliced)
 
 
-def run(dataset: str):
-    ds_dir = FEATURES_DIR / dataset
+def run(dataset: str, features_dir: Path = Path("data/features"), out_dir: Path = Path("data/features")):
+    ds_dir = features_dir / dataset
     train_path = ds_dir / "train_candidates.parquet"
     val_path = ds_dir / "val_candidates.parquet"
     if not train_path.exists() or not val_path.exists():
-        print(f"features not found for {dataset}, run `python -m src.features.build_features` first")
+        print(f"features not found for {dataset} in {ds_dir}, run `python -m src.features.build_features` first")
         return
 
     print(f"loading {dataset} candidate tables...")
@@ -208,11 +208,18 @@ def run(dataset: str):
         "coverage": coverage,
     }
 
-    out_path = Path(f"data/features/{dataset}_reranker_report.json")
+    out_path = out_dir / f"{dataset}_reranker_report.json"
     out_path.write_text(json.dumps(results, indent=2, default=float))
     print(f"\nfull report written to {out_path}")
 
 
 if __name__ == "__main__":
-    dataset = sys.argv[1] if len(sys.argv) > 1 else "mind"
-    run(dataset)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("dataset", nargs="?", default="mind", choices=["mind", "ebnerd"])
+    parser.add_argument("--features-dir", default="data/features")
+    parser.add_argument("--out-dir", default=None, help="defaults to --features-dir")
+    args = parser.parse_args()
+
+    features_dir = Path(args.features_dir)
+    out_dir = Path(args.out_dir) if args.out_dir else features_dir
+    run(args.dataset, features_dir=features_dir, out_dir=out_dir)
