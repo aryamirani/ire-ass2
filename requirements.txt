@@ -1,0 +1,10 @@
+polars
+pandas
+scikit-learn
+rank_bm25
+faiss-cpu
+lightgbm
+tqdm
+numpy
+scipy
+pytest
