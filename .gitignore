@@ -1,0 +1,13 @@
+*.zip
+*.pt
+*.ckpt
+*.pth
+__pycache__/
+*.pyc
+data/
+venv/
+.venv/
+.DS_Store
+.ipynb_checkpoints/
+*.egg-info/
+.pytest_cache/
