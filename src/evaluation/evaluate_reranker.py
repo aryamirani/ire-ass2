@@ -48,11 +48,18 @@ from src.models.reranker import (
 
 def _per_impression_metrics(df: pl.DataFrame, score_col: str):
     """returns dict of metric name -> list of per-impression values, plus per-impression
-    cold/warm and head/tail slice tags so callers can slice without recomputing."""
+    cold/warm and head/tail slice tags so callers can slice without recomputing.
+
+    called 4x per dataset (once per model variant) on the full val split, so at
+    ebnerd_large's scale (1.2M val rows) this used to be the actual wall-clock
+    bottleneck of the whole script - same group_by() frame-slicing issue as the
+    bm25 join (see retrieval_score.py), fixed the same way: extract columns once,
+    walk contiguous index runs in plain python. df must be sorted/contiguous by
+    impression_id, which candidate tables always are by construction."""
     metrics = {"AUC": [], "MRR": [], "nDCG@5": [], "nDCG@10": []}
     is_cold = []
     is_head = []
-    impression_ids = []
+    impression_ids_out = []
 
     # over half the catalog has zero train-set clicks, so a straight median is 0 and
     # ">= median" is trivially true for everyone. use the 80th percentile of the DISTINCT
@@ -60,26 +67,42 @@ def _per_impression_metrics(df: pl.DataFrame, score_col: str):
     unique_pop = df.select(["article_id", "candidate_popularity"]).unique().get_column("candidate_popularity")
     head_threshold = unique_pop.quantile(0.8)
 
-    for impression_id, group in df.group_by("impression_id", maintain_order=True):
-        y_true = group.get_column("label").to_numpy()
-        if len(y_true) < 2 or y_true.sum() == 0:
+    impression_ids = df.get_column("impression_id").to_list()
+    labels = df.get_column("label").to_numpy()
+    scores = df.get_column(score_col).to_numpy()
+    click_counts = df.get_column("click_count_history").to_list()
+    pops = df.get_column("candidate_popularity").to_list()
+
+    n = len(impression_ids)
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and impression_ids[j] == impression_ids[i]:
+            j += 1
+
+        y_true = labels[i:j]
+        if (j - i) < 2 or y_true.sum() == 0:
+            i = j
             continue
-        y_score = group.get_column(score_col).to_numpy()
+        y_score = scores[i:j]
 
         m = evaluate_ranking(y_true.astype(np.int32), y_score.astype(np.float64))
         for k, v in m.items():
             metrics[k].append(v)
 
-        n_hist = group.get_column("click_count_history")[0]
-        is_cold.append(n_hist <= 3)
+        is_cold.append(click_counts[i] <= 3)
 
-        clicked_pop = group.filter(pl.col("label") == 1).get_column("candidate_popularity")
-        clicked_pop_val = clicked_pop[0] if clicked_pop.len() > 0 else 0
+        clicked_pop_val = 0
+        for idx in range(i, j):
+            if labels[idx] == 1:
+                clicked_pop_val = pops[idx]
+                break
         is_head.append(clicked_pop_val >= head_threshold)
 
-        impression_ids.append(impression_id)
+        impression_ids_out.append(impression_ids[i])
+        i = j
 
-    return metrics, is_cold, is_head, impression_ids
+    return metrics, is_cold, is_head, impression_ids_out
 
 
 def _report_metrics_with_ci(name: str, metrics: dict):
