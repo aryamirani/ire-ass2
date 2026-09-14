@@ -7,6 +7,64 @@ data, numbers are copy-pasted from real output, not made up. That said, read the
 what the PDF describes - they're a defensible interpretation, tested and working, but
 there are a couple of real gaps worth knowing about, not just polish items.
 
+## Large-scale run on Ada (in progress as of this writing) + no merge conflicts expected
+
+After the small-scale local numbers below were validated, we moved to running the actual
+**Q1-Q3 pipeline on the real large datasets** (MINDlarge + ebnerd_large - not the small/demo
+ones) on the Ada cluster, since that's genuinely what the assignment wants for anything beyond
+local dev/debugging. Status and what you need to know:
+
+- **Where**: Ada, `~/ire_ass2` (rsynced from this repo, not a separate clone - same git history).
+  `data/raw` and `data/processed` there are symlinked to `~/ire_ass1/data/{raw,processed}`,
+  which already had the full MINDlarge (1.79M train impressions, 130K articles) and
+  ebnerd_large (10.86M train impressions, 125K articles) datasets fully downloaded/processed
+  from A1's own work - nothing was re-downloaded.
+- **Job**: slurm job running `scripts/run_large_pipeline.slurm`, writing to
+  `~/ire_ass2/data/features_large/` on Ada - **deliberately a different directory from
+  `data/features/`** so it never touches/overwrites the small-scale local run's output. This
+  satisfies "keep them in a different folder" literally, just on the cluster rather than
+  locally (there was never a reason to also store 24M+ candidate rows on a laptop).
+- **Code parity**: the code on Ada is a plain `rsync` of this exact repo at commit `6499a7b`
+  (everything in `src/`, `tests/`, `scripts/` - not a fork or a separately-maintained copy).
+  We double-checked with `rsync --dry-run --itemize-changes` and the only prior mismatch was
+  one slurm resource setting I'd hand-edited directly on Ada to get past a quota rejection
+  (see below) - that's now synced back into git too, so there is no drift between what's
+  committed and what's actually running.
+- **Real scaling bugs found and fixed before this could even run**: the per-impression BM25
+  join was using a slow polars pattern that profiled out to ~7-8 hours on ebnerd_large's scale
+  alone; the candidate-table builder was accumulating one giant unbounded python list that
+  would plausibly have needed 60-100+ GB of memory and crashed. Both fixed (see commit history:
+  `70dd459`, `db5877c`, `b7637bd`) and re-verified against the local small-scale run afterward -
+  identical row counts and near-identical AUC numbers (float32 vs float64 rounding only), so
+  these were pure performance/memory fixes, not behavior changes.
+- **Ada account constraint**: this job is running under MY Ada account (arya.mirani), on the
+  `low` QOS - hard cap of 10 CPUs / 32GB total. The job is currently running at ~24GB RSS
+  against that cap, which is closer to the ceiling than I'd like - there's a real chance it
+  gets OOM-killed before finishing, in which case the fix is a lower `CHUNK_IMPRESSIONS` in
+  `src/features/behavioural.py` (currently 50,000). You don't have (and don't need) access to
+  my Ada session for this - I'll report the actual numbers once the run finishes or fails, and
+  either way the results/logs get pulled back into this repo or the handoff doc, not left
+  stranded on the cluster under my account. If *you* later want to run something large-scale
+  yourself (e.g. for Q4's serving benchmark), you'd do that under your own Ada account with
+  your own A1's raw/processed data - same `scripts/run_large_pipeline.slurm` pattern, just
+  adjust the symlink targets and check your own QOS limits first (`sacctmgr show assoc
+  user=<your-ada-username> format=qos`) since they might differ from mine.
+- **Why this shouldn't cause you merge conflicts**: Q1-Q3 (`src/features/`, `src/models/`,
+  `src/evaluation/evaluate_reranker.py`, `src/evaluation/metrics.py`, `tests/`) are considered
+  **done and stable** - no further edits are planned there unless the Ada run surfaces an actual
+  bug, in which case that'll be a separate, clearly-flagged commit before you start. Q4, Q5's
+  remaining polish, Q6, the reranker-based submission generator, and the ada slurm/serving
+  scripts are all **new work in new files** (a `src/serving/` module, a real `design_note.md`,
+  maybe more of `src/scripts/`) - there's nothing for you to build on top of an existing file
+  that's still actively changing. If you do want to extend `evaluate_reranker.py` further for a
+  more thorough Q5 pass (it already has some slicing/beyond-accuracy code from Q3's work, just
+  not as rigorously checked - see the "Testing & verification" section below), that's the one
+  file where a genuine conflict *could* happen if we both touch it at once - just give me a
+  heads up first, or we'll sort it out in a two-minute merge, it's not a big deal either way.
+- Once the Ada run finishes, the real numbers will replace/supplement the small-scale ones
+  below and this section will get updated with a link to the actual output
+  (`data/features_large/{mind,ebnerd}_reranker_report.json` on Ada, plus the full slurm log).
+
 ## TL;DR of what's done
 
 - **Q1** (click-history/session/article features): done for both datasets, with one real
