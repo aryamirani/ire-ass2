@@ -9,20 +9,20 @@ there are a couple of real gaps worth knowing about, not just polish items.
 
 ## Large-scale run on Ada (in progress as of this writing) + no merge conflicts expected
 
-**Live status update**: MIND's large-scale feature build **succeeded** -
-`data/features_large/mind/{train,val,test}_candidates.parquet` all written on Ada (1.79M
-train impressions -> ~4.5x that in candidate rows, took ~40 min). EB-NeRD's build **got
-OOM-killed** partway through (job 2696440, ~1h40m in) - the script had no `set -e` so it kept
-going anyway into later steps rather than stopping cleanly. Root cause found and fixed
-(commit `122c016`): `build_ebnerd()` was loading train+val+test interactions all upfront -
-ebnerd_large's test split alone is 12.57M impressions with list-type columns, holding all
-three simultaneously on top of building a candidate table blew the 24GB job budget. Now loads
-one split at a time. EB-NeRD needs a retry with this fix once the current job's resources
-free up (my QOS caps total resources across all my jobs combined, so I'm waiting for job
-2696440 to finish before submitting the retry, rather than risk it getting stuck pending).
-Meanwhile job 2696440 is still running MIND's Q2/Q3 reranker training/ablation - this is
-taking a long time (1.79M impressions, lambdarank over that many groups is slow) - will
-update this section again once it's done, one way or the other.
+**Live status update**: MIND's large-scale run (job 2696440) **completed successfully end to
+end** - feature build, Q9 tests, Q2/Q3 reranker training/ablation, all of it. Real numbers are
+in the "Real results" section below (MIND LARGE table) - they're stronger than the small-scale
+run's, with all 4 metrics now excluding zero on the main claimed gain, not just AUC.
+
+EB-NeRD's build **got OOM-killed** on that same job (ebnerd_large's test split alone is
+12.57M impressions with list-type columns - `build_ebnerd()` was loading train+val+test
+interactions all upfront, which is what actually blew the 24GB budget, not the candidate-table
+chunking). Root cause found and fixed (commit `122c016`: load one split at a time instead).
+Retried as a dedicated job (2696566, ebnerd-only, 10 cpu/31GB - pushed closer to my 32GB QOS
+ceiling since the actual bug is fixed now, not just papering over it with more memory) - status
+of that retry: check this section again, or `squeue -u arya.mirani` if you have access to my
+Ada session (you don't, by default - see the merge-conflict section for what that means for
+you specifically).
 
 After the small-scale local numbers below were validated, we moved to running the actual
 **Q1-Q3 pipeline on the real large datasets** (MINDlarge + ebnerd_large - not the small/demo
@@ -286,6 +286,34 @@ condition, the formula), not that the numbers on real data are "good."
   +0.0112 [0.0082,0.0142], nDCG@5 +0.0099, nDCG@10 +0.0099 - all exclude zero
 - MRR/nDCG@5/nDCG@10 gains vs the raw bm25 baseline do NOT reliably exclude zero (only AUC
   does) - be honest about this in the design note, don't oversell it
+
+### MIND (LARGE - real MINDlarge, 1.79M train / 223,275 val impressions, 130K articles)
+Ran on Ada (job 2696440), completed cleanly. This is the real result, not a small-scale
+stand-in - use this one for the design note, not the small-scale table above.
+
+| variant | AUC | MRR | nDCG@5 | nDCG@10 |
+|---|---|---|---|---|
+| bm25 baseline | 0.5545 | 0.2882 | 0.2541 | 0.3117 |
+| reranker (retrieval+article only) | 0.5785 | 0.2874 | 0.2578 | 0.3166 |
+| reranker (+ behavioural/session) | **0.5999** | **0.3081** | **0.2801** | **0.3388** |
+
+- gain vs bm25 (AUC): **+0.0454** [95% CI 0.0440, 0.0468]
+- gain vs bm25, all 4 metrics: MRR +0.0199 [0.0188,0.0211], nDCG@5 +0.0261 [0.0250,0.0271],
+  nDCG@10 +0.0272 [0.0262,0.0282] - **unlike the small-scale run, every metric excludes zero
+  here**, not just AUC. More val data (223K vs 15.7K impressions) gives much tighter CIs.
+- ablation gain from behavioural features: AUC +0.0214 [0.0206,0.0223], MRR +0.0207
+  [0.0198,0.0216], nDCG@5 +0.0223, nDCG@10 +0.0222 - all exclude zero
+- Q9 position-feature inflation is much smaller at this scale: AUC +0.0024, MRR -0.0003
+  (not even positive!), nDCG@5 +0.0001, nDCG@10 +0.0002 - worth noting in the design note
+  that the leakage effect that was clearly visible at small scale (~+0.005 AUC) mostly
+  washes out with more data, interesting finding either way
+- Q5 slicing: cold-start (n=20,709) AUC 0.5574 vs warm (n=202,566) AUC 0.6043 - same
+  direction as small-scale. Head articles (top 20% popularity, n=72,596) AUC 0.6900 vs tail
+  (n=150,679) AUC 0.5565 - same story, popularity bias is real and large at this scale too
+- Beyond-accuracy: novelty 15.487 [15.473,15.501], coverage 0.1003 (2,321/23,142 articles
+  ever shown in a top-5 across all val impressions)
+- Full JSON: `data/features_large/mind_reranker_report.json` on Ada (also saved locally at
+  the time of this run - ask Arya if you can't find it)
 
 ### EB-NeRD (small/demo)
 | variant | AUC | MRR | nDCG@5 | nDCG@10 |
