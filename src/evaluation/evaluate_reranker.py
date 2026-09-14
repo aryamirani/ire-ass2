@@ -20,6 +20,7 @@ usage: python -m src.evaluation.evaluate_reranker mind
 """
 
 import argparse
+import gc
 import json
 from pathlib import Path
 
@@ -141,10 +142,13 @@ def run(dataset: str, features_dir: Path = Path("data/features"), out_dir: Path 
 
     print("training 'minimal' reranker (retrieval + article features only)...")
     model_minimal = train_reranker(train_df, minimal_features)
+    gc.collect()
     print("training 'full' reranker (+ behavioural/session features)...")
     model_full = train_reranker(train_df, full_features)
+    gc.collect()
     print("training 'with_position' reranker (+ serving-unavailable position feature, for q9)...")
     model_unsafe = train_reranker(train_df, unsafe_features)
+    gc.collect()
 
     val_df = val_df.with_columns([
         pl.Series("score_bm25", val_df.get_column("bm25_score").to_numpy()),

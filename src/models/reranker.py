@@ -44,12 +44,30 @@ DEFAULT_PARAMS = dict(
 
 
 def _prepare_matrix(df: pl.DataFrame, feature_cols: List[str]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    df = df.sort("impression_id")
-    df = df.with_columns([pl.col(c).cast(pl.Float64).fill_null(0.0) for c in feature_cols])
-    X = df.select(feature_cols).to_numpy()
-    y = df.get_column("label").to_numpy()
-    groups = df.group_by("impression_id", maintain_order=True).len().get_column("len").to_numpy()
-    return X, y, groups
+    # select down to just what's needed BEFORE sorting/casting - df can have 14+ columns
+    # (article_id strings, datetimes, etc) that we don't want extra copies of, this matters
+    # a lot at ebnerd_large scale (10M+ rows) under a tight per-job memory cap.
+    needed = df.select(["impression_id", "label"] + feature_cols).sort("impression_id")
+    needed = needed.with_columns([pl.col(c).cast(pl.Float32).fill_null(0.0) for c in feature_cols])
+
+    X = needed.select(feature_cols).to_numpy().astype(np.float32, copy=False)
+    y = needed.get_column("label").to_numpy()
+
+    # group sizes via a plain index-run count instead of group_by().len() - same
+    # group_by-frame-overhead issue as retrieval_score.py/evaluate_reranker.py, and this
+    # runs on the full train set every time train_reranker() is called
+    impression_ids = needed.get_column("impression_id").to_list()
+    groups = []
+    n = len(impression_ids)
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and impression_ids[j] == impression_ids[i]:
+            j += 1
+        groups.append(j - i)
+        i = j
+
+    return X, y, np.array(groups)
 
 
 def train_reranker(train_df: pl.DataFrame, feature_cols: List[str], num_boost_round: int = 150, params: Optional[dict] = None) -> lgb.Booster:
@@ -62,6 +80,6 @@ def train_reranker(train_df: pl.DataFrame, feature_cols: List[str], num_boost_ro
 
 
 def score_candidates(model: lgb.Booster, df: pl.DataFrame, feature_cols: List[str]) -> np.ndarray:
-    df = df.with_columns([pl.col(c).cast(pl.Float64).fill_null(0.0) for c in feature_cols])
-    X = df.select(feature_cols).to_numpy()
+    needed = df.select(feature_cols).with_columns([pl.col(c).cast(pl.Float32).fill_null(0.0) for c in feature_cols])
+    X = needed.to_numpy().astype(np.float32, copy=False)
     return model.predict(X)

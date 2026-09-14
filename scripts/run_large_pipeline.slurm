@@ -3,8 +3,8 @@
 #SBATCH --output=logs/large_pipeline_%j.out
 #SBATCH --error=logs/large_pipeline_%j.err
 #SBATCH --time=18:00:00
-#SBATCH --cpus-per-task=24
-#SBATCH --mem-per-cpu=3000
+#SBATCH --cpus-per-task=8
+#SBATCH --mem-per-cpu=3750
 #SBATCH --partition=u22
 
 echo "running on node: $HOSTNAME, cpus: $SLURM_CPUS_PER_TASK"
