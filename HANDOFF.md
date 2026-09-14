@@ -2,14 +2,22 @@
 
 Wrote this up so whoever's picking this up doesn't have to reverse-engineer the repo.
 Everything below has actually been run against real (small/demo-scale) MIND + EB-NeRD
-data, numbers are copy-pasted from real output, not made up.
+data, numbers are copy-pasted from real output, not made up. That said, read the
+"Known deviations from the literal spec" section below before assuming Q1-Q3 are 100%
+what the PDF describes - they're a defensible interpretation, tested and working, but
+there are a couple of real gaps worth knowing about, not just polish items.
 
 ## TL;DR of what's done
 
-- **Q1** (click-history/session/article features): done, `src/features/`
-- **Q2** (two-stage retrieve-then-rank reranker): done, `src/models/reranker.py`
+- **Q1** (click-history/session/article features): done for both datasets, with one real
+  dataset-imposed gap - MIND has **no session features** at all (see below), `src/features/`
+- **Q2** (two-stage retrieve-then-rank reranker): done, `src/models/reranker.py` - but "stage 1"
+  reranks the dataset's own served candidate list rather than a fresh top-100-200 retrieval
+  against the full catalog (see below for why, this is standard practice on these datasets,
+  not a shortcut)
 - **Q3** (baseline reproduced + beaten + ablation + paired bootstrap CI): done,
-  `src/evaluation/evaluate_reranker.py`
+  `src/evaluation/evaluate_reranker.py` - baseline is BM25 (from a1), not the official NRMS
+  starter baseline
 - **Q9** (anti-gaming: behaviour-window boundary test + serving-unsafe feature check): done,
   `tests/test_features.py` + the `with_position` variant in evaluate_reranker.py
 - **Q4** (serving & scale analysis): **not started**
@@ -23,18 +31,86 @@ data, numbers are copy-pasted from real output, not made up.
   **not started**, but see the "Ada" section below - the data's already there, no need to download
   anything
 
+## Known deviations from the literal spec (read this before writing the design note)
+
+1. **Candidate set is the dataset's own served impressions, not a fresh top-100-200 retrieval.**
+   Q2 literally says "use assignment 1's candidate generator to retrieve top-K candidates
+   (K ~ 100-200)". What's actually implemented: for each impression, we take whatever
+   candidate list MIND/EB-NeRD itself served the user (the `impressions`/`article_ids_inview`
+   field) and BM25-score *those*, we don't run `BM25CandidateGenerator.retrieve()` against the
+   full ~20-50k article catalog to build a fresh top-K list. Measured average candidate count:
+   **MIND ~42/impression (max 294), EB-NeRD ~11/impression (max 72)** - nowhere near 100-200.
+   This is deliberate, not an oversight: MIND/EB-NeRD only give you click labels for the
+   candidates they actually served (1 positive + a handful of sampled negatives per
+   impression) - there is no ground truth for "did the user click article X" for any article
+   outside that served list, so you *can't* compute AUC/MRR/nDCG against a freshly-retrieved
+   top-200 pool even if you wanted to. This is standard practice for reranking work on these
+   specific datasets. If you want the literal "retrieve top-200 from the full catalog" step to
+   exist somewhere, it'd have to be a separate recall@K-style evaluation (like a1 already did),
+   not part of the AUC/MRR/nDCG re-ranking pipeline. Worth a paragraph in the design note either
+   way so it doesn't look like an oversight.
+
+2. **MIND has zero session features - not a bug, the dataset doesn't have the columns.**
+   Checked directly: `data/processed/mind/train_interactions.parquet` has columns
+   `['impression_id', 'user_id', 'time', 'history', 'impressions']` - no `session_id`, no dwell
+   time, no scroll data. So `avg_history_read_time`, `avg_history_scroll_pct`, and
+   `session_prior_impressions` only exist for EB-NeRD (see `BEHAVIOURAL_FEATURES_MIND` vs
+   `BEHAVIOURAL_FEATURES_EBNERD` in `src/models/reranker.py`). `position_in_impression` (the
+   position-bias feature) is the only "session-ish" thing MIND gets, and it's deliberately
+   excluded from training anyway (see Q9). State this plainly in the design note - it's a real
+   dataset limitation, don't try to fake session features for MIND.
+
+3. **click-history features use category only, not titles/embeddings.** Q1 lists "titles,
+   categories, embeddings" as example click-history signals. Only category-match
+   (`category_match`, `recency_weighted_category_match`) is implemented; there's no
+   title-text-similarity or embedding-cosine-similarity-to-history feature. A1's FAISS
+   embeddings exist and could be wired in as a `semantic_similarity_to_history` feature but
+   this hasn't been done. Worth adding if there's time before the deadline, otherwise
+   mention it as a limitation.
+
+4. **Q3's baseline is BM25 (a1's), not NRMS.** The assignment says "reproduce the
+   official/starter baseline (e.g., NRMS from the ebnerd-benchmark repo, or the MIND
+   baseline)" - the "e.g." makes this ambiguous. Went with BM25 since it's what a1 already
+   built, needs no GPU/starter-repo integration, and Q2 explicitly allows GBDT (not just
+   neural) as the reranker itself. If your grader/rubric expects an actual NRMS
+   reproduction specifically, that's a real, unstarted gap - flagging it clearly rather
+   than letting it look done.
+
 ## How to reproduce all of it from a clean checkout
+
+**Important for whoever's picking this up on a different machine**: `data/` is entirely
+gitignored (per Q8's policy) and the `data/raw`/`data/processed` symlinks are gitignored too -
+they only exist on my machine, they are NOT in the git history. A fresh `git clone` gives you
+`src/`, `tests/`, and no data at all. Since A1 was individual work, you have your **own**
+separate A1 checkout with your own `data/processed/{mind,ebnerd}/*.parquet` files somewhere -
+point this repo at *that*, not at mine. Two ways to do it:
 
 ```bash
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 
-# data/raw and data/processed are symlinked to ../ass1/data/{raw,processed} - this repo
-# reuses a1's already-downloaded/processed feature store instead of rebuilding it. if you're
-# on a machine that doesn't have ass1 checked out next to this repo, you'll need to either
-# symlink data/raw + data/processed at ../ass1/data/{raw,processed} yourself, or point
-# src/features/build_features.py's PROCESSED path at wherever a1's output actually lives.
+# option A: symlink your own a1 checkout's output (fastest, what I did)
+ln -s /path/to/your/ass1/data/raw data/raw
+ln -s /path/to/your/ass1/data/processed data/processed
 
+# option B: just copy the parquet files if you don't want a symlink
+mkdir -p data/processed
+cp -r /path/to/your/ass1/data/processed/* data/processed/
+# (data/raw isn't actually read by anything in this repo directly - only data/processed is -
+# so you can skip linking data/raw unless you later add code that needs the raw zips)
+```
+
+`build_features.py` expects this exact schema in `data/processed/<dataset>/`, produced by a1's
+`src/data/build_pipeline.py` - if your a1 output doesn't look like this (e.g. different column
+names), you'll need to adjust `src/features/behavioural.py`'s column references:
+- `mind/{train,val,test}_interactions.parquet`: columns `impression_id, user_id, time, history, impressions`
+- `mind/articles.parquet`: needs `article_id, category, title, abstract`
+- `ebnerd/{train,val,test}_interactions.parquet`: needs `impression_id, user_id, impression_time, article_ids_inview, article_ids_clicked, session_id`
+- `ebnerd/user_history.parquet`: needs `user_id, impression_time_fixed, article_id_fixed, read_time_fixed, scroll_percentage_fixed`
+- `ebnerd/articles.parquet`: needs `article_id, title, abstract` (or `subtitle`), `category_str`, `published_time`
+
+Then, same for everyone:
+```bash
 python -m src.features.build_features        # ~5-6 min locally, writes data/features/{mind,ebnerd}/*_candidates.parquet
 python -m src.evaluation.evaluate_reranker mind
 python -m src.evaluation.evaluate_reranker ebnerd
@@ -54,6 +130,59 @@ demo/small-ish bundle (20,738 articles, ~210k/23k/245k impressions) - NOT the la
 sets. That's fine for local dev/ablation work (which is what Q1-Q3 needed), but the official
 Codabench test sets (MINDlarge_test, ebnerd_testset) are a different, much bigger beast and
 live on Ada (see below), not locally.
+
+## Testing & verification - what actually gives confidence this works, and what doesn't
+
+Being precise about this rather than just asserting "it's tested":
+
+**Unit tests** (`tests/test_features.py`, `tests/test_metrics.py`, 11 tests, all passing,
+run with `python -m pytest tests/ -v`):
+- behaviour-window boundary: a synthetic user with one click before an impression and one
+  click *after* it (in the future) - asserts the future click is invisible to
+  `click_count_history`. This is the actual Q9 leakage-prevention check.
+- MIND's native `history` field is consumed as-is and produces the right candidate rows.
+- `position_in_impression` is asserted to never be in the reranker's "safe" feature lists.
+- ranking metrics (AUC/MRR/nDCG) against hand-constructed perfect/inverted score arrays with
+  known correct answers.
+- `paired_bootstrap_ci`: one case with a constant +0.1 synthetic gain (asserts the CI centers
+  on 0.1 and excludes zero), one with identical arrays (asserts the gain is exactly 0). This
+  specifically closes a gap that existed until just now - the CI function every Q3 claim
+  depends on had no direct test.
+- novelty/coverage/category-diversity: small hand-computable cases (e.g. 3 distinct categories
+  -> diversity 1.0, all-same -> 0.0).
+
+These are all synthetic/small-input tests - they check the *logic* is correct (the boundary
+condition, the formula), not that the numbers on real data are "good."
+
+**What was checked against real data, but by inspection, not an automated assertion:**
+- Ran the feature builders on real 200-5000-row samples of the actual local MIND/EB-NeRD data
+  during development and eyeballed the output (shapes, label sums matching expected click
+  counts, popularity/freshness ranges looking sane, no nulls where there shouldn't be any)
+  before trusting the full run.
+- Ran the full feature build over the **entire** local train/val/test splits (not samples) -
+  4.58M MIND candidate rows, 2.3M EB-NeRD - completed without errors, row counts consistent
+  with impression counts x candidates/impression.
+- Ran the reranker training + evaluation end-to-end on the real, full local val splits
+  (15,696 MIND impressions, 23,289 EB-NeRD impressions) - not toy data.
+- Sanity check against a1's own numbers: a1's `design_note.md` reported MIND BM25 AUC 0.5439
+  and EB-NeRD BM25 AUC 0.4878 on their own sampling; this repo's from-scratch BM25 baseline
+  came out to 0.5525 (MIND) and 0.4895 (EB-NeRD) - close enough (different candidate sampling/
+  eval methodology, not the identical computation) to be a real signal the pipeline isn't
+  fundamentally broken, not a rigorous cross-validation.
+
+**What was NOT done, be aware of this:**
+- No evaluation against a held-out test split - only train (to fit) -> val (to evaluate) was
+  run. The test split exists in the feature tables but nothing has scored it yet.
+- No independent/second-implementation cross-check of the metrics math beyond the unit tests
+  above (i.e., nobody re-derived AUC/nDCG by hand on the real data to confirm sklearn's
+  `roc_auc_score`/`ndcg_score` are being fed the right shapes - the unit tests cover this on
+  small synthetic arrays, which is the standard way to trust a metrics function, but flagging
+  the boundary of what "tested" means here).
+- Diversity/novelty/coverage numbers on real data were read once and judged "plausible" (e.g.
+  coverage 6% for MIND top-5, 30% for EB-NeRD) but not independently verified against a
+  hand-computed expectation the way the AUC numbers were cross-checked against a1.
+- No code review by a second person (obviously - your read of this repo is effectively that
+  first review).
 
 ## Real results (copy-pasted from actual runs, see git log for the raw output)
 
