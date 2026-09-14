@@ -9,6 +9,21 @@ there are a couple of real gaps worth knowing about, not just polish items.
 
 ## Large-scale run on Ada (in progress as of this writing) + no merge conflicts expected
 
+**Live status update**: MIND's large-scale feature build **succeeded** -
+`data/features_large/mind/{train,val,test}_candidates.parquet` all written on Ada (1.79M
+train impressions -> ~4.5x that in candidate rows, took ~40 min). EB-NeRD's build **got
+OOM-killed** partway through (job 2696440, ~1h40m in) - the script had no `set -e` so it kept
+going anyway into later steps rather than stopping cleanly. Root cause found and fixed
+(commit `122c016`): `build_ebnerd()` was loading train+val+test interactions all upfront -
+ebnerd_large's test split alone is 12.57M impressions with list-type columns, holding all
+three simultaneously on top of building a candidate table blew the 24GB job budget. Now loads
+one split at a time. EB-NeRD needs a retry with this fix once the current job's resources
+free up (my QOS caps total resources across all my jobs combined, so I'm waiting for job
+2696440 to finish before submitting the retry, rather than risk it getting stuck pending).
+Meanwhile job 2696440 is still running MIND's Q2/Q3 reranker training/ablation - this is
+taking a long time (1.79M impressions, lambdarank over that many groups is slow) - will
+update this section again once it's done, one way or the other.
+
 After the small-scale local numbers below were validated, we moved to running the actual
 **Q1-Q3 pipeline on the real large datasets** (MINDlarge + ebnerd_large - not the small/demo
 ones) on the Ada cluster, since that's genuinely what the assignment wants for anything beyond
