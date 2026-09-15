@@ -31,6 +31,7 @@ merges the parts afterward with `pl.scan_parquet(out_dir/"*.parquet").sink_parqu
 which streams too.
 """
 
+import gc
 import math
 from collections import defaultdict
 from pathlib import Path
@@ -42,13 +43,35 @@ import polars as pl
 MIND_HALF_LIFE_POSITIONS = 10.0   # decay half-life in "clicks back" (no timestamps in MIND history)
 EBNERD_HALF_LIFE_HOURS = 24.0     # decay half-life in hours (EB-NeRD history has real timestamps)
 
-CHUNK_IMPRESSIONS = 50_000
+CHUNK_IMPRESSIONS = 20_000  # smaller than before so malloc_trim() runs more often too
 
 
 def _decay_weight(distance: float, half_life: float) -> float:
     if distance < 0:
         return 0.0
     return 0.5 ** (distance / half_life)
+
+
+def _malloc_trim():
+    """
+    force glibc to actually hand freed memory back to the OS. without this, RSS climbs
+    more or less monotonically for the whole run even though _ChunkWriter never holds
+    more than one chunk's worth of live python objects - confirmed on ada (climbed from
+    10.7GB to 26.5GB in 11 minutes while only 5.5% through ebnerd_large's train split,
+    with parts files confirming chunks WERE being flushed/cleared correctly the whole
+    time). this is glibc malloc arena fragmentation from freeing tens of millions of
+    small dicts in a tight loop - glibc doesn't return freed memory to the OS by
+    default under that allocation pattern, python's own gc has no control over that
+    (gc reclaims cyclic garbage, it doesn't tell malloc to munmap arenas). macOS's
+    allocator doesn't exhibit this anywhere near as badly, which is why this was
+    invisible in all the local testing - only showed up at ebnerd_large's actual scale
+    on linux. no-op on non-linux (import guarded).
+    """
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
 
 
 class _ChunkWriter:
@@ -78,6 +101,9 @@ class _ChunkWriter:
         self.chunk_idx += 1
         self.rows = []
         self.impressions_in_chunk = 0
+        del chunk_df
+        gc.collect()
+        _malloc_trim()
 
 
 # ---------------------------------------------------------------------------
