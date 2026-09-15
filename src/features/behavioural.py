@@ -5,6 +5,8 @@ Builds a per-(impression, candidate) feature table with:
   - click-history features (count, recency-weighted category match)
   - article features (popularity, freshness, category match)
   - session features (prior impressions in same session)
+  - the stage-1 bm25 retrieval score (Q2) - computed inline per impression,
+    reusing the same bm25 index fit once per dataset (see retrieval_score.py)
   - a `position_in_impression` field that is explicitly flagged as NOT
     available at serving time before ranking happens (see Q9 ablation)
 
@@ -16,11 +18,23 @@ explicitly). For MIND, the `history` column that ships with each impression
 row is already causal by construction (it comes from the raw dataset
 itself), so no extra filtering is needed. Popularity is always computed from
 the train split only, and applied unchanged to val/test.
+
+Streaming to disk: both builders write directly to `out_dir/part-NNNNN.parquet`
+in chunks rather than returning one big in-memory table. An earlier version
+accumulated chunks in a python list and did `pl.concat()` at the end - that
+still needed enough memory to hold the ENTIRE final table at once (peak
+memory scaled with total rows processed, chunk size only bounded the
+per-chunk dict->DataFrame conversion). Confirmed on Ada: ebnerd_large's train
+split alone climbed to 28GB/31GB before finishing. Writing straight to disk
+per chunk bounds memory to one chunk regardless of dataset size - the caller
+merges the parts afterward with `pl.scan_parquet(out_dir/"*.parquet").sink_parquet(...)`,
+which streams too.
 """
 
 import math
 from collections import defaultdict
-from typing import Dict, Iterable, List, Tuple
+from pathlib import Path
+from typing import Dict
 
 import numpy as np
 import polars as pl
@@ -28,12 +42,6 @@ import polars as pl
 MIND_HALF_LIFE_POSITIONS = 10.0   # decay half-life in "clicks back" (no timestamps in MIND history)
 EBNERD_HALF_LIFE_HOURS = 24.0     # decay half-life in hours (EB-NeRD history has real timestamps)
 
-# how many impressions' worth of python dicts to accumulate before flushing into a
-# compact polars DataFrame and starting a fresh list. without this, a single giant
-# python list of row-dicts for something like ebnerd_large's 10.8M-impression train
-# split (~120M candidate rows) would plausibly need 60-100+ GB of transient memory
-# just holding dict objects, before conversion even starts - this bounds that to one
-# chunk at a time. the final table is unaffected, this is purely a memory fix.
 CHUNK_IMPRESSIONS = 50_000
 
 
@@ -41,6 +49,35 @@ def _decay_weight(distance: float, half_life: float) -> float:
     if distance < 0:
         return 0.0
     return 0.5 ** (distance / half_life)
+
+
+class _ChunkWriter:
+    """accumulates row-dicts and flushes to out_dir/part-NNNNN.parquet every
+    CHUNK_IMPRESSIONS impressions - never holds more than one chunk at a time."""
+
+    def __init__(self, out_dir: Path):
+        self.out_dir = out_dir
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.rows = []
+        self.impressions_in_chunk = 0
+        self.chunk_idx = 0
+        self.total_rows = 0
+
+    def add_impression_rows(self, rows):
+        self.rows.extend(rows)
+        self.impressions_in_chunk += 1
+        if self.impressions_in_chunk >= CHUNK_IMPRESSIONS:
+            self.flush()
+
+    def flush(self):
+        if not self.rows:
+            return
+        chunk_df = pl.DataFrame(self.rows)
+        chunk_df.write_parquet(self.out_dir / f"part-{self.chunk_idx:05d}.parquet")
+        self.total_rows += chunk_df.height
+        self.chunk_idx += 1
+        self.rows = []
+        self.impressions_in_chunk = 0
 
 
 # ---------------------------------------------------------------------------
@@ -79,12 +116,15 @@ def build_mind_candidate_table(
     articles_df: pl.DataFrame,
     popularity: Dict[str, int],
     first_seen: Dict,
-) -> pl.DataFrame:
+    bm25,
+    article_dict: Dict,
+    out_dir: Path,
+) -> int:
+    """streams the feature-engineered, bm25-scored candidate table to
+    out_dir/part-*.parquet. returns total candidate row count written."""
     cat_map = dict(zip(articles_df.get_column("article_id").to_list(), articles_df.get_column("category").to_list()))
+    writer = _ChunkWriter(out_dir)
 
-    chunks = []
-    rows = []
-    impressions_in_chunk = 0
     for impression_id, user_id, imp_time, history, impressions in df.select(
         ["impression_id", "user_id", "time", "history", "impressions"]
     ).iter_rows():
@@ -96,7 +136,17 @@ def build_mind_candidate_table(
         # hist_ids is chronological oldest->newest per MIND's own format
         hist_categories = [cat_map.get(h) for h in hist_ids]
 
-        for pos, tok in enumerate(impressions.split()):
+        cand_tokens = impressions.split()
+        cand_ids = [tok.rsplit("-", 1)[0] for tok in cand_tokens]
+
+        query_tokens = []
+        for hid in hist_ids[-10:]:
+            if hid in article_dict:
+                query_tokens.extend(article_dict[hid])
+        bm25_scores = bm25.score_candidates(query_tokens, cand_ids)
+
+        impression_rows = []
+        for pos, tok in enumerate(cand_tokens):
             aid, label = tok.rsplit("-", 1)
             label = int(label)
             cand_cat = cat_map.get(aid)
@@ -111,7 +161,7 @@ def build_mind_candidate_table(
             freshness_hours = (imp_time - pub_proxy).total_seconds() / 3600.0 if pub_proxy is not None else None
             pop = popularity.get(aid, 0)
 
-            rows.append({
+            impression_rows.append({
                 "impression_id": impression_id,
                 "user_id": user_id,
                 "article_id": aid,
@@ -123,18 +173,14 @@ def build_mind_candidate_table(
                 "candidate_popularity": pop,
                 "candidate_popularity_log": math.log1p(pop),
                 "candidate_freshness_hours": freshness_hours,
+                "bm25_score": bm25_scores[pos],
                 "position_in_impression": pos,
             })
 
-        impressions_in_chunk += 1
-        if impressions_in_chunk >= CHUNK_IMPRESSIONS:
-            chunks.append(pl.DataFrame(rows))
-            rows = []
-            impressions_in_chunk = 0
+        writer.add_impression_rows(impression_rows)
 
-    if rows or not chunks:
-        chunks.append(pl.DataFrame(rows))
-    return pl.concat(chunks)
+    writer.flush()
+    return writer.total_rows
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +202,12 @@ def build_ebnerd_candidate_table(
     history_df: pl.DataFrame,
     articles_df: pl.DataFrame,
     popularity: Dict[int, int],
-) -> pl.DataFrame:
+    bm25,
+    article_dict: Dict,
+    out_dir: Path,
+) -> int:
+    """streams the feature-engineered, bm25-scored candidate table to
+    out_dir/part-*.parquet. returns total candidate row count written."""
     cat_map = dict(zip(articles_df.get_column("article_id").to_list(), articles_df.get_column("category_str").to_list()))
     pub_map = dict(zip(articles_df.get_column("article_id").to_list(), articles_df.get_column("published_time").to_list()))
 
@@ -172,9 +223,8 @@ def build_ebnerd_candidate_table(
     df = df.sort("impression_time")
     session_seen: Dict[int, int] = defaultdict(int)
 
-    chunks = []
-    rows = []
-    impressions_in_chunk = 0
+    writer = _ChunkWriter(out_dir)
+
     for impression_id, user_id, imp_time, inview, clicked, session_id in df.select(
         ["impression_id", "user_id", "impression_time", "article_ids_inview", "article_ids_clicked", "session_id"]
     ).iter_rows():
@@ -197,6 +247,19 @@ def build_ebnerd_candidate_table(
         session_prior_count = session_seen[session_id]
         session_seen[session_id] += 1
 
+        # bm25 query from the same causal, time-ordered history used for the category
+        # features above - no separate re-derivation needed (the old add_ebnerd_bm25_scores
+        # rebuilt this from scratch in a second pass, which was redundant work on top of
+        # being a separate OOM risk)
+        hist_ids_ordered = [aids[i] for i in valid_idx]
+        query_tokens = []
+        for hid in hist_ids_ordered[-10:]:
+            if hid in article_dict:
+                query_tokens.extend(article_dict[hid])
+        cand_ids = list(inview)
+        bm25_scores = bm25.score_candidates(query_tokens, cand_ids)
+
+        impression_rows = []
         for pos, aid in enumerate(inview):
             label = 1 if aid in clicked_set else 0
             cand_cat = cat_map.get(aid)
@@ -211,7 +274,7 @@ def build_ebnerd_candidate_table(
             freshness_hours = (imp_time - pub_time).total_seconds() / 3600.0 if pub_time is not None else None
             pop = popularity.get(aid, 0)
 
-            rows.append({
+            impression_rows.append({
                 "impression_id": impression_id,
                 "user_id": user_id,
                 "article_id": aid,
@@ -226,15 +289,11 @@ def build_ebnerd_candidate_table(
                 "avg_history_read_time": avg_hist_read_time,
                 "avg_history_scroll_pct": avg_hist_scroll_pct,
                 "session_prior_impressions": session_prior_count,
+                "bm25_score": bm25_scores[pos],
                 "position_in_impression": pos,
             })
 
-        impressions_in_chunk += 1
-        if impressions_in_chunk >= CHUNK_IMPRESSIONS:
-            chunks.append(pl.DataFrame(rows))
-            rows = []
-            impressions_in_chunk = 0
+        writer.add_impression_rows(impression_rows)
 
-    if rows or not chunks:
-        chunks.append(pl.DataFrame(rows))
-    return pl.concat(chunks)
+    writer.flush()
+    return writer.total_rows

@@ -1,17 +1,25 @@
 """
 one-command feature build: reads a processed feature store (data/processed/ by
 default - either the small local one symlinked from a1, or the large one on
-ada), engineers the Q1 behavioural features, and writes a candidate-level
-table per split to <out>/<dataset>/<split>_candidates.parquet
+ada), engineers the Q1 behavioural features + Q2's bm25 stage-1 score, and
+writes a candidate-level table per split to <out>/<dataset>/<split>_candidates.parquet
 
 usage:
   python -m src.features.build_features                                  # small, local
   python -m src.features.build_features --processed data/processed --out data/features_large   # large run on ada
   python -m src.features.build_features --datasets ebnerd --out data/features_large             # retry just one dataset
+
+each split streams to out/<dataset>/<split>_parts/part-*.parquet in chunks
+(bounded memory regardless of dataset size - see behavioural.py's docstring for
+why this replaced an in-memory chunks-list + final concat), then those parts
+get merged into a single <split>_candidates.parquet via polars' lazy
+scan+sink (also streaming, not a second in-memory concat), and the parts
+directory is removed.
 """
 
 import argparse
 import gc
+import shutil
 import time
 from pathlib import Path
 
@@ -24,7 +32,14 @@ from src.features.behavioural import (
     compute_mind_first_seen,
     compute_mind_popularity,
 )
-from src.features.retrieval_score import add_ebnerd_bm25_scores, add_mind_bm25_scores
+from src.features.retrieval_score import fit_ebnerd_bm25, fit_mind_bm25
+
+
+def _merge_parts(parts_dir: Path, final_path: Path) -> int:
+    pl.scan_parquet(parts_dir / "*.parquet").sink_parquet(final_path)
+    row_count = pl.scan_parquet(final_path).select(pl.len()).collect().item()
+    shutil.rmtree(parts_dir)
+    return row_count
 
 
 def build_mind(processed: Path, out: Path):
@@ -34,6 +49,8 @@ def build_mind(processed: Path, out: Path):
         return
 
     articles_df = pl.read_parquet(ds / "articles.parquet")
+    print("fitting mind bm25 index...", flush=True)
+    bm25, article_dict = fit_mind_bm25(articles_df)
 
     print("loading mind train + computing train-only popularity/first-seen...", flush=True)
     train_df = pl.read_parquet(ds / "train_interactions.parquet")
@@ -44,21 +61,18 @@ def build_mind(processed: Path, out: Path):
     out_dir = out / "mind"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # one split loaded at a time - only ever holding the split we're actively building,
-    # not all three interaction tables simultaneously (see build_ebnerd's docstring note
-    # for why this mattered in practice, not just in theory)
     for name in ["train", "val", "test"]:
         split_df = train_df if name == "train" else pl.read_parquet(ds / f"{name}_interactions.parquet")
         if name != "train":
             print(f"mind {name}: {split_df.height} impressions", flush=True)
 
         t0 = time.time()
-        table = build_mind_candidate_table(split_df, articles_df, popularity, first_seen)
-        table = add_mind_bm25_scores(table, split_df, articles_df)
-        table.write_parquet(out_dir / f"{name}_candidates.parquet")
-        print(f"mind {name}: {table.height} candidate rows in {time.time() - t0:.1f}s", flush=True)
+        parts_dir = out_dir / f"{name}_parts"
+        build_mind_candidate_table(split_df, articles_df, popularity, first_seen, bm25, article_dict, parts_dir)
+        row_count = _merge_parts(parts_dir, out_dir / f"{name}_candidates.parquet")
+        print(f"mind {name}: {row_count} candidate rows in {time.time() - t0:.1f}s", flush=True)
 
-        del split_df, table
+        del split_df
         gc.collect()
 
 
@@ -70,12 +84,9 @@ def build_ebnerd(processed: Path, out: Path):
 
     articles_df = pl.read_parquet(ds / "articles.parquet")
     history_df = pl.read_parquet(ds / "user_history.parquet")
+    print("fitting ebnerd bm25 index...", flush=True)
+    bm25, article_dict = fit_ebnerd_bm25(articles_df)
 
-    # NOTE: this used to load train/val/test interactions all upfront before processing any
-    # of them. ebnerd_large's test split alone is 12.57M impressions with list-type columns
-    # (article_ids_inview/clicked) - holding all three simultaneously (~24.6M rows total) is
-    # what actually OOM-killed the first large-scale attempt on ada, not the candidate-table
-    # chunking (which was already fixed and working fine). now loads one split at a time.
     print("loading ebnerd train + computing train-only popularity...", flush=True)
     train_df = pl.read_parquet(ds / "train_interactions.parquet")
     print(f"ebnerd train: {train_df.height} impressions, {articles_df.height} articles", flush=True)
@@ -90,12 +101,12 @@ def build_ebnerd(processed: Path, out: Path):
             print(f"ebnerd {name}: {split_df.height} impressions", flush=True)
 
         t0 = time.time()
-        table = build_ebnerd_candidate_table(split_df, history_df, articles_df, popularity)
-        table = add_ebnerd_bm25_scores(table, history_df, articles_df)
-        table.write_parquet(out_dir / f"{name}_candidates.parquet")
-        print(f"ebnerd {name}: {table.height} candidate rows in {time.time() - t0:.1f}s", flush=True)
+        parts_dir = out_dir / f"{name}_parts"
+        build_ebnerd_candidate_table(split_df, history_df, articles_df, popularity, bm25, article_dict, parts_dir)
+        row_count = _merge_parts(parts_dir, out_dir / f"{name}_candidates.parquet")
+        print(f"ebnerd {name}: {row_count} candidate rows in {time.time() - t0:.1f}s", flush=True)
 
-        del split_df, table
+        del split_df
         gc.collect()
 
 

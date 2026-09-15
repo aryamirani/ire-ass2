@@ -1,9 +1,12 @@
+import tempfile
 from datetime import datetime
+from pathlib import Path
 
 import polars as pl
 import pytest
 
 from src.features.behavioural import build_ebnerd_candidate_table, build_mind_candidate_table
+from src.features.retrieval_score import fit_ebnerd_bm25, fit_mind_bm25
 
 
 def test_ebnerd_no_future_click_leakage():
@@ -18,6 +21,7 @@ def test_ebnerd_no_future_click_leakage():
     articles_df = pl.DataFrame({
         "article_id": [1, 2, 3],
         "title": ["a", "b", "c"],
+        "abstract": ["", "", ""],
         "category_str": ["sport", "sport", "news"],
         "published_time": [None, None, None],
     })
@@ -41,7 +45,12 @@ def test_ebnerd_no_future_click_leakage():
     })
 
     popularity = {3: 1}
-    table = build_ebnerd_candidate_table(interactions_df, history_df, articles_df, popularity)
+    bm25, article_dict = fit_ebnerd_bm25(articles_df)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out_dir = Path(tmp) / "parts"
+        build_ebnerd_candidate_table(interactions_df, history_df, articles_df, popularity, bm25, article_dict, out_dir)
+        table = pl.read_parquet(out_dir / "*.parquet")
 
     # only the january click (article 1) happened before the impression - the june
     # click (article 2) is in the future relative to impression_time and must be
@@ -58,6 +67,8 @@ def test_mind_history_is_used_as_is():
     articles_df = pl.DataFrame({
         "article_id": ["N1", "N2"],
         "category": ["sport", "news"],
+        "title": ["headline one", "headline two"],
+        "abstract": ["", ""],
     })
     df = pl.DataFrame({
         "impression_id": [1],
@@ -66,7 +77,13 @@ def test_mind_history_is_used_as_is():
         "history": ["N1 N2"],
         "impressions": ["N1-0 N2-1"],
     })
-    table = build_mind_candidate_table(df, articles_df, popularity={}, first_seen={})
+    bm25, article_dict = fit_mind_bm25(articles_df)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out_dir = Path(tmp) / "parts"
+        build_mind_candidate_table(df, articles_df, popularity={}, first_seen={}, bm25=bm25, article_dict=article_dict, out_dir=out_dir)
+        table = pl.read_parquet(out_dir / "*.parquet")
+
     assert table["click_count_history"][0] == 2
     assert set(table["article_id"].to_list()) == {"N1", "N2"}
 
