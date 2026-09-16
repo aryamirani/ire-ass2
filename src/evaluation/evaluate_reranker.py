@@ -41,6 +41,7 @@ from src.models.reranker import (
     BEHAVIOURAL_FEATURES_MIND,
     RETRIEVAL_FEATURES,
     UNSAFE_FEATURES,
+    prepare_training_data,
     score_candidates,
     train_reranker,
 )
@@ -131,7 +132,7 @@ def run(dataset: str, features_dir: Path = Path("data/features"), out_dir: Path 
         print(f"features not found for {dataset} in {ds_dir}, run `python -m src.features.build_features` first")
         return
 
-    print(f"loading {dataset} candidate tables...")
+    print(f"loading {dataset} candidate tables...", flush=True)
     train_df = pl.read_parquet(train_path)
     val_df = pl.read_parquet(val_path)
 
@@ -140,14 +141,29 @@ def run(dataset: str, features_dir: Path = Path("data/features"), out_dir: Path 
     full_features = minimal_features + behavioural_features
     unsafe_features = full_features + UNSAFE_FEATURES
 
-    print("training 'minimal' reranker (retrieval + article features only)...")
-    model_minimal = train_reranker(train_df, minimal_features)
+    # prepare once (select+cast+group-count over the union of every variant's columns),
+    # not once per variant - at ebnerd_large's scale (120M rows, train_df alone ~15GB)
+    # doing this 3x separately is what actually blew a 31GB ada job's memory budget on
+    # the training step, not the feature build (which succeeded). see reranker.py's
+    # prepare_training_data docstring.
+    print("preparing training arrays (once, shared across all variants)...", flush=True)
+    training_data = prepare_training_data(train_df, unsafe_features)
+
+    # grab what Q5's beyond-accuracy section needs before dropping train_df - it's a tiny
+    # per-article dict, nowhere near train_df's own footprint
+    train_popularity = dict(zip(train_df.get_column("article_id").to_list(), train_df.get_column("candidate_popularity").to_list()))
+    total_catalog = train_df.get_column("article_id").n_unique()
+
+    del train_df
     gc.collect()
-    print("training 'full' reranker (+ behavioural/session features)...")
-    model_full = train_reranker(train_df, full_features)
-    gc.collect()
-    print("training 'with_position' reranker (+ serving-unavailable position feature, for q9)...")
-    model_unsafe = train_reranker(train_df, unsafe_features)
+
+    print("training 'minimal' reranker (retrieval + article features only)...", flush=True)
+    model_minimal = train_reranker(training_data, minimal_features)
+    print("training 'full' reranker (+ behavioural/session features)...", flush=True)
+    model_full = train_reranker(training_data, full_features)
+    print("training 'with_position' reranker (+ serving-unavailable position feature, for q9)...", flush=True)
+    model_unsafe = train_reranker(training_data, unsafe_features)
+    del training_data
     gc.collect()
 
     val_df = val_df.with_columns([
@@ -215,9 +231,7 @@ def run(dataset: str, features_dir: Path = Path("data/features"), out_dir: Path 
 
     # Q5: beyond-accuracy metrics on top-5 lists from the full reranker
     print("\n=== Q5: beyond-accuracy metrics (top-5, reranker_full) ===")
-    train_popularity = dict(zip(train_df.get_column("article_id").to_list(), train_df.get_column("candidate_popularity").to_list()))
     total_interactions = sum(train_popularity.values()) or 1
-    total_catalog = train_df.get_column("article_id").n_unique()
 
     novelty_vals = []
     all_top5_ids = []

@@ -11,7 +11,8 @@ feature groups, so we can ablate cleanly:
                   you accidentally train on it.
 """
 
-from typing import List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Dict, List, Optional
 
 import lightgbm as lgb
 import numpy as np
@@ -43,20 +44,39 @@ DEFAULT_PARAMS = dict(
 )
 
 
-def _prepare_matrix(df: pl.DataFrame, feature_cols: List[str]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    # select down to just what's needed BEFORE sorting/casting - df can have 14+ columns
-    # (article_id strings, datetimes, etc) that we don't want extra copies of, this matters
-    # a lot at ebnerd_large scale (10M+ rows) under a tight per-job memory cap.
-    needed = df.select(["impression_id", "label"] + feature_cols).sort("impression_id")
-    needed = needed.with_columns([pl.col(c).cast(pl.Float32).fill_null(0.0) for c in feature_cols])
+@dataclass
+class TrainingData:
+    feature_arrays: Dict[str, np.ndarray]
+    y: np.ndarray
+    groups: np.ndarray
 
-    X = needed.select(feature_cols).to_numpy().astype(np.float32, copy=False)
+
+def prepare_training_data(train_df: pl.DataFrame, all_feature_cols: List[str]) -> TrainingData:
+    """
+    does the select+cast+group-count ONCE for every feature column any variant will
+    ever need, instead of once PER VARIANT (the old design called this 3x - minimal/
+    full/with_position - each doing its own full select+sort+cast over the whole train
+    table). at ebnerd_large's scale (120M rows, train_df itself already ~15GB in
+    memory) that 3x repetition of a full-column-subset materialization was almost
+    certainly what pushed a 31GB job over the edge during training, not the earlier
+    steps. now it's built once here and train_reranker() just slices the columns it
+    needs out of already-prepared, already-float32 arrays - cheap numpy indexing, no
+    new polars select/sort/cast.
+
+    assumes train_df is already contiguous by impression_id (true by construction -
+    the streaming builder in behavioural.py writes rows impression-by-impression, and
+    the parts-merge in build_features.py preserves that order) rather than re-sorting,
+    which was another full-table copy for no reason since it's never actually out of
+    order.
+    """
+    needed = train_df.select(["impression_id", "label"] + all_feature_cols)
+    needed = needed.with_columns([pl.col(c).cast(pl.Float32).fill_null(0.0) for c in all_feature_cols])
+
     y = needed.get_column("label").to_numpy()
-
-    # group sizes via a plain index-run count instead of group_by().len() - same
-    # group_by-frame-overhead issue as retrieval_score.py/evaluate_reranker.py, and this
-    # runs on the full train set every time train_reranker() is called
     impression_ids = needed.get_column("impression_id").to_list()
+    feature_arrays = {c: needed.get_column(c).to_numpy() for c in all_feature_cols}
+    del needed
+
     groups = []
     n = len(impression_ids)
     i = 0
@@ -67,12 +87,12 @@ def _prepare_matrix(df: pl.DataFrame, feature_cols: List[str]) -> Tuple[np.ndarr
         groups.append(j - i)
         i = j
 
-    return X, y, np.array(groups)
+    return TrainingData(feature_arrays=feature_arrays, y=y, groups=np.array(groups))
 
 
-def train_reranker(train_df: pl.DataFrame, feature_cols: List[str], num_boost_round: int = 150, params: Optional[dict] = None) -> lgb.Booster:
-    X, y, groups = _prepare_matrix(train_df, feature_cols)
-    train_set = lgb.Dataset(X, label=y, group=groups)
+def train_reranker(data: TrainingData, feature_cols: List[str], num_boost_round: int = 150, params: Optional[dict] = None) -> lgb.Booster:
+    X = np.column_stack([data.feature_arrays[c] for c in feature_cols])
+    train_set = lgb.Dataset(X, label=data.y, group=data.groups)
     p = dict(DEFAULT_PARAMS)
     if params:
         p.update(params)
