@@ -7,80 +7,85 @@ data, numbers are copy-pasted from real output, not made up. That said, read the
 what the PDF describes - they're a defensible interpretation, tested and working, but
 there are a couple of real gaps worth knowing about, not just polish items.
 
-## Large-scale run on Ada (in progress as of this writing) + no merge conflicts expected
+## Large-scale run on Ada - DONE, both datasets + no merge conflicts expected
 
-**Live status update**: MIND's large-scale run (job 2696440) **completed successfully end to
-end** - feature build, Q9 tests, Q2/Q3 reranker training/ablation, all of it. Real numbers are
-in the "Real results" section below (MIND LARGE table) - they're stronger than the small-scale
-run's, with all 4 metrics now excluding zero on the main claimed gain, not just AUC.
+**Final status: both MIND and EB-NeRD large-scale runs completed successfully end to end**
+(feature build, Q9 tests, Q2/Q3 reranker training/ablation, all of it). Real numbers for both
+are in the "Real results" section below (the LARGE tables) - both are noticeably stronger than
+the small-scale local runs, with every metric now excluding zero on the main claimed gain, not
+just AUC. This was not a smooth first attempt - see "the OOM saga" below if you want the full
+story, since a couple of the fixes that came out of it (streaming writes, preparing training
+data once instead of per-variant) are things you should know about before touching this code.
 
-EB-NeRD's build **got OOM-killed** on that same job (ebnerd_large's test split alone is
-12.57M impressions with list-type columns - `build_ebnerd()` was loading train+val+test
-interactions all upfront, which is what actually blew the 24GB budget, not the candidate-table
-chunking). Root cause found and fixed (commit `122c016`: load one split at a time instead).
-Retried as a dedicated job (2696566, ebnerd-only, 10 cpu/31GB - pushed closer to my 32GB QOS
-ceiling since the actual bug is fixed now, not just papering over it with more memory) - status
-of that retry: check this section again, or `squeue -u arya.mirani` if you have access to my
-Ada session (you don't, by default - see the merge-conflict section for what that means for
-you specifically).
-
-After the small-scale local numbers below were validated, we moved to running the actual
-**Q1-Q3 pipeline on the real large datasets** (MINDlarge + ebnerd_large - not the small/demo
-ones) on the Ada cluster, since that's genuinely what the assignment wants for anything beyond
-local dev/debugging. Status and what you need to know:
-
-- **Where**: Ada, `~/ire_ass2` (rsynced from this repo, not a separate clone - same git history).
-  `data/raw` and `data/processed` there are symlinked to `~/ire_ass1/data/{raw,processed}`,
-  which already had the full MINDlarge (1.79M train impressions, 130K articles) and
-  ebnerd_large (10.86M train impressions, 125K articles) datasets fully downloaded/processed
-  from A1's own work - nothing was re-downloaded.
-- **Job**: slurm job running `scripts/run_large_pipeline.slurm`, writing to
-  `~/ire_ass2/data/features_large/` on Ada - **deliberately a different directory from
-  `data/features/`** so it never touches/overwrites the small-scale local run's output. This
-  satisfies "keep them in a different folder" literally, just on the cluster rather than
-  locally (there was never a reason to also store 24M+ candidate rows on a laptop).
-- **Code parity**: the code on Ada is a plain `rsync` of this exact repo at commit `6499a7b`
-  (everything in `src/`, `tests/`, `scripts/` - not a fork or a separately-maintained copy).
-  We double-checked with `rsync --dry-run --itemize-changes` and the only prior mismatch was
-  one slurm resource setting I'd hand-edited directly on Ada to get past a quota rejection
-  (see below) - that's now synced back into git too, so there is no drift between what's
-  committed and what's actually running.
-- **Real scaling bugs found and fixed before this could even run**: the per-impression BM25
-  join was using a slow polars pattern that profiled out to ~7-8 hours on ebnerd_large's scale
-  alone; the candidate-table builder was accumulating one giant unbounded python list that
-  would plausibly have needed 60-100+ GB of memory and crashed. Both fixed (see commit history:
-  `70dd459`, `db5877c`, `b7637bd`) and re-verified against the local small-scale run afterward -
-  identical row counts and near-identical AUC numbers (float32 vs float64 rounding only), so
-  these were pure performance/memory fixes, not behavior changes.
-- **Ada account constraint**: this job is running under MY Ada account (arya.mirani), on the
-  `low` QOS - hard cap of 10 CPUs / 32GB total. The job is currently running at ~24GB RSS
-  against that cap, which is closer to the ceiling than I'd like - there's a real chance it
-  gets OOM-killed before finishing, in which case the fix is a lower `CHUNK_IMPRESSIONS` in
-  `src/features/behavioural.py` (currently 50,000). You don't have (and don't need) access to
-  my Ada session for this - I'll report the actual numbers once the run finishes or fails, and
-  either way the results/logs get pulled back into this repo or the handoff doc, not left
-  stranded on the cluster under my account. If *you* later want to run something large-scale
-  yourself (e.g. for Q4's serving benchmark), you'd do that under your own Ada account - but
-  same rule as local dev applies: run **my** A1 pipeline (`ire_ass1/src/data/build_pipeline.py`)
-  against your own downloaded raw MIND/EB-NeRD files to get a compatible `data/processed/`,
-  not your own A1 code. Same `scripts/run_large_pipeline.slurm` pattern otherwise, just
-  adjust the symlink targets and check your own QOS limits first (`sacctmgr show assoc
-  user=<your-ada-username> format=qos`) since they might differ from mine.
+- **Where**: Ada, `~/ire_ass2` (rsynced from this repo, not a separate clone - same git
+  history, currently at commit `a632304` and later). `data/raw`/`data/processed` there are
+  symlinked to `~/ire_ass1/data/{raw,processed}`, which already had the full MINDlarge (1.79M
+  train impressions, 130K articles) and ebnerd_large (10.86M train impressions, 125K articles)
+  datasets downloaded/processed from A1 - nothing was re-downloaded.
+- **Output**: `~/ire_ass2/data/features_large/` on Ada - deliberately separate from
+  `data/features/` so it never touched the small-scale local run's output. MIND's
+  train/val/test candidate parquets are all there and good. EB-NeRD's train/val are there and
+  good (120,413,581 / 13,397,060 rows); **EB-NeRD's test_candidates.parquet is missing** - it
+  got corrupted by an OOM kill mid-write during the second attempt and was deleted rather than
+  left as a silently-broken file. Test isn't needed for Q2/Q3 (only train+val are), but if
+  someone needs it later (e.g. for a submission), it needs rebuilding: `python -m
+  src.features.build_features --datasets ebnerd --out data/features_large` will redo train/val
+  too (wasteful but simplest) - or ask whoever's working on it to add a `--splits` flag if just
+  redoing test alone is worth the extra code.
+- **The OOM saga** (worth reading if you're going to touch `src/features/behavioural.py`,
+  `src/features/build_features.py`, or `src/models/reranker.py`): getting ebnerd_large through
+  end to end took 4 attempts and surfaced 3 different real bugs, not variations on one thing:
+  1. First attempt: `build_ebnerd()` loaded train+val+test interactions (10.86M + 1.2M + 12.57M
+     rows, list-type columns) all upfront before processing any of them. Fixed by loading one
+     split at a time (commit `122c016`).
+  2. Second attempt: still OOM'd, worse than expected (28GB/31GB after only 16 minutes). Turned
+     out the "fix" in (1) wasn't the real problem - chunks were accumulating in an in-memory
+     python list before a single final `pl.concat()`, so peak memory still scaled with total
+     rows processed regardless of chunk size. Fixed by writing each chunk straight to its own
+     parquet file as it's produced, merged afterward via polars' streaming
+     `scan_parquet().sink_parquet()` instead of an in-memory concat (commit `4407c13`).
+  3. Third attempt: build succeeded this time, but climbed steadily during the build anyway
+     (10.7GB -> 26.5GB in 11 min) - misdiagnosed as glibc malloc fragmentation, added an
+     explicit `malloc_trim(0)` per chunk (commit `44f7b7d`). That fix turned out to be a
+     no-op - rerunning showed the identical climb-then-plateau curve. What actually happened:
+     that WAS the real, unavoidable cost of loading `history_df` into `hist_map` once upfront
+     (some EB-NeRD users have 1000+ historical clicks) - it just looks alarming while it's
+     ramping up, then plateaus once fully loaded. This attempt's build actually succeeded
+     (train+val fully written, confirmed via `pl.scan_parquet(...).select(pl.len())` on Ada),
+     but then the Q2/Q3 reranker **training** step OOM'd separately.
+  4. Root cause of the training-step OOM: `train_reranker()` did a full select+sort+cast+
+     to_numpy PER VARIANT (minimal/full/with_position - 3x), each materializing a fresh
+     float32 copy of its feature columns from a train table that's ~15GB just sitting there
+     (120.4M rows x 16 int64/float64 columns, confirmed via schema inspection on Ada - nothing
+     was downcast to int32/float32 at build time). Fixed with `prepare_training_data()` in
+     `reranker.py` - selects+casts+computes groups ONCE over the union of every variant's
+     columns, `train_reranker()` just slices already-prepared numpy arrays per variant now
+     (commit `f926b17`). This attempt (job 2698433) completed clean: `COMPLETED`, exit `0:0`,
+     3h41m, peak RSS 30.25GB against a 31GB cap - tight, but held.
+  If you're extending Q1-Q3's code for a larger dataset, an even-larger sample, or a from-
+  scratch reproduction: budget for point 4 in particular, it's the least obvious of the three
+  and the one most likely to bite again if a future change reintroduces a per-variant
+  materialization.
+- **Ada account constraint** (for context, not something you need to act on): this all ran
+  under MY Ada account (arya.mirani) on the `low` QOS - hard cap of 10 CPUs / 32GB total. If
+  *you* want to run something large-scale yourself later (e.g. for Q4's serving benchmark),
+  you'd do it under your own Ada account - but same rule as local dev applies: run **my** A1
+  pipeline (`ire_ass1/src/data/build_pipeline.py`) against your own downloaded raw MIND/EB-NeRD
+  files to get a compatible `data/processed/`, not your own A1 code. Check your own QOS limits
+  first (`sacctmgr show assoc user=<your-ada-username> format=qos`) since they might differ
+  from mine, and note that a memory request can silently get rounded up in effective CPU count
+  on this cluster if it exceeds the node's per-core memory ratio (~3.2GB/core) - if a
+  reasonable-looking `--mem`/`--cpus-per-task` combo sits `PENDING` on `QOSMaxCpuPerUserLimit`,
+  that's almost certainly why.
 - **Why this shouldn't cause you merge conflicts**: Q1-Q3 (`src/features/`, `src/models/`,
   `src/evaluation/evaluate_reranker.py`, `src/evaluation/metrics.py`, `tests/`) are considered
-  **done and stable** - no further edits are planned there unless the Ada run surfaces an actual
-  bug, in which case that'll be a separate, clearly-flagged commit before you start. Q4, Q5's
-  remaining polish, Q6, the reranker-based submission generator, and the ada slurm/serving
-  scripts are all **new work in new files** (a `src/serving/` module, a real `design_note.md`,
-  maybe more of `src/scripts/`) - there's nothing for you to build on top of an existing file
-  that's still actively changing. If you do want to extend `evaluate_reranker.py` further for a
-  more thorough Q5 pass (it already has some slicing/beyond-accuracy code from Q3's work, just
-  not as rigorously checked - see the "Testing & verification" section below), that's the one
-  file where a genuine conflict *could* happen if we both touch it at once - just give me a
-  heads up first, or we'll sort it out in a two-minute merge, it's not a big deal either way.
-- Once the Ada run finishes, the real numbers will replace/supplement the small-scale ones
-  below and this section will get updated with a link to the actual output
-  (`data/features_large/{mind,ebnerd}_reranker_report.json` on Ada, plus the full slurm log).
+  **done and stable now** - the large-scale run is what was blocking further changes there, and
+  it's finished. Q4, Q5's remaining polish, Q6, the reranker-based submission generator, and
+  ebnerd's missing test split are all **new work in new files** (or the one narrow rebuild
+  noted above) - there's nothing for you to build on top of an existing file that's still
+  actively changing. The one file with some pre-existing Q5 work in it already
+  (`evaluate_reranker.py` - slicing, beyond-accuracy) is still fair game to extend, just check
+  the "Testing & verification" section below for what's and isn't been rigorously checked in it.
 
 ## TL;DR of what's done
 
@@ -102,9 +107,10 @@ local dev/debugging. Status and what you need to know:
   reference but a2's hasn't been written
 - Codabench submission with the reranker's scores: **not started** (a1's `generate_submission.py`
   only knows how to score with raw BM25, needs to be pointed at the trained reranker instead)
-- Large-scale run + actual Codabench upload on the official MINDlarge/ebnerd_large test sets:
-  **not started**, but see the "Ada" section below - the data's already there, no need to download
-  anything
+- **Large-scale run on the real MINDlarge + ebnerd_large datasets**: **done** for Q1-Q3 - see
+  the "Large-scale run on Ada" section below for the real numbers and the 4-attempt OOM saga
+  it took to get there. Actual Codabench leaderboard upload (needs the reranker-based
+  submission generator, which doesn't exist yet) is still not started.
 
 ## Known deviations from the literal spec (read this before writing the design note)
 
@@ -315,6 +321,46 @@ stand-in - use this one for the design note, not the small-scale table above.
 - Full JSON: `data/features_large/mind_reranker_report.json` on Ada (also saved locally at
   the time of this run - ask Arya if you can't find it)
 
+### EB-NeRD (LARGE - real ebnerd_large, 10.86M train / 1,206,389 val impressions, 125K articles)
+Ran on Ada (job 2698433, after the 4-attempt OOM saga documented above), completed cleanly.
+Use this table for the design note, not the small-scale one below.
+
+| variant | AUC | MRR | nDCG@5 | nDCG@10 |
+|---|---|---|---|---|
+| bm25 baseline | 0.4871 | 0.3157 | 0.3469 | 0.4343 |
+| reranker (retrieval+article only) | 0.6703 | 0.4247 | 0.4874 | 0.5457 |
+| reranker (+ behavioural/session) | **0.6872** | **0.4393** | **0.5064** | **0.5603** |
+
+- gain vs bm25 (AUC): **+0.2000** [95% CI 0.1993, 0.2008] - all 4 metrics exclude zero, CIs
+  extremely tight given 1.2M val impressions (MRR +0.1236, nDCG@5 +0.1595, nDCG@10 +0.1260)
+- ablation gain from behavioural features: AUC +0.0169 [0.0165,0.0173], MRR +0.0146, nDCG@5
+  +0.0190, nDCG@10 +0.0146 - all exclude zero, but proportionally smaller than the small-scale
+  run's ablation gain (+0.115 AUC there vs +0.017 here) - most of the win at this scale is
+  already captured by bm25+article features (`reranker_minimal` alone jumps to 0.67 AUC), the
+  behavioural features add a real but more marginal amount on top. Worth noting in the design
+  note as a "diminishing returns at scale" observation, not overselling it as a bigger effect
+  than it is
+- **Q9 position-feature check flips sign at this scale**: `reranker_with_position_UNSAFE`
+  actually scores *lower* than `reranker_full` here (AUC 0.6539 vs 0.6872, a -0.0333
+  "inflation" - i.e. negative). At small scale and for MIND-large, adding the position feature
+  inflated metrics (as expected, since it's serving-time-unavailable information leaking in).
+  Here it hurt instead. Plausible explanation, not confirmed: with `min_data_in_leaf=2000` and
+  only 7 leaves, adding one more (noisy/high-cardinality-ish) column at this row count may just
+  cost the model some of its limited splits on a feature that doesn't generalize as well
+  in-sample as the others, rather than actually leaking useful signal. Report this honestly in
+  the design note as an unexpected result rather than forcing the "leakage always inflates"
+  narrative from the smaller runs - it doesn't hold up uniformly, and that's a genuinely
+  interesting finding in its own right.
+- Q5 slicing: cold-start section is empty here too (same known issue - EB-NeRD's `<=3 clicks`
+  threshold doesn't fire at this scale, see the design-decisions section below). Head articles
+  (top 20%, n=175,545) AUC 0.8002 vs tail (n=1,030,844) AUC 0.6679 - same popularity-bias story
+  as every other run
+- Beyond-accuracy: novelty 19.673, coverage 0.3225 (3,150 / 9,766 articles shown in a top-5) -
+  note "9,766" is the count of *distinct articles that ever appeared as a train candidate*, not
+  the full ~125K article catalog - most of the catalog apparently never gets served as a
+  candidate in the impression logs at all
+- Full JSON: `data/features_large/ebnerd_reranker_report.json` on Ada
+
 ### EB-NeRD (small/demo)
 | variant | AUC | MRR | nDCG@5 | nDCG@10 |
 |---|---|---|---|---|
@@ -324,12 +370,14 @@ stand-in - use this one for the design note, not the small-scale table above.
 
 - gain vs bm25 (AUC): **+0.1479** [0.1427, 0.1535]
 - ablation gain from behavioural features: **+0.1149 AUC** [0.1113,0.1185] - all 4 metrics
-  exclude zero here, much bigger than MIND's ablation gain
+  exclude zero here, much bigger than MIND's ablation gain at small scale (though see the
+  LARGE table above - this small-scale ablation gain doesn't hold up proportionally once you
+  have the real large-scale number to compare against)
 
-**Why EB-NeRD's gain is so much bigger**: EB-NeRD's history table has real timestamps,
-read_time, and scroll_percentage per historical click - MIND only gives you an ordered list
-of article ids with no timestamps and a much coarser category taxonomy. So the recency
-weighting is actually time-based (exponential decay in hours) for EB-NeRD vs
+**Why EB-NeRD's gain is so much bigger than MIND's**: EB-NeRD's history table has real
+timestamps, read_time, and scroll_percentage per historical click - MIND only gives you an
+ordered list of article ids with no timestamps and a much coarser category taxonomy. So the
+recency weighting is actually time-based (exponential decay in hours) for EB-NeRD vs
 position-based (decay per "clicks back") for MIND, and EB-NeRD gets 3 extra dwell-time/session
 features MIND doesn't have. Worth a paragraph in the design note.
 
