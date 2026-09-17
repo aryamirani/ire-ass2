@@ -108,7 +108,7 @@ def paired_bootstrap_ci(values_a: List[float], values_b: List[float], num_sample
     return np.mean(diffs), lower_bound, upper_bound
 
 
-def novelty_score(recommended_ids: List[str], popularity: Dict[str, int], total_interactions: int) -> float:
+def novelty_score(recommended_ids: List[str], popularity: Dict[str, int], total_interactions: int, catalog_size: int = 1) -> float:
     """
     Self-information novelty: -log2(p(item)), averaged over the recommended list.
     Higher = recommending less popular (more novel) items. popularity is a raw click/impression count map.
@@ -119,7 +119,7 @@ def novelty_score(recommended_ids: List[str], popularity: Dict[str, int], total_
     scores = []
     for aid in recommended_ids:
         count = popularity.get(aid, 0)
-        p = (count + 1) / (total_interactions + 1)  # laplace smoothing for unseen articles
+        p = (count + 1) / (total_interactions + catalog_size)  # laplace smoothing for unseen articles
         scores.append(-np.log2(p))
 
     return float(np.mean(scores))
