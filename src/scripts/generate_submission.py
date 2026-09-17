@@ -37,6 +37,63 @@ def run(dataset: str, features_dir: Path, out_dir: Path):
     del train_df
     gc.collect()
 
+    print("Training 'full' reranker...", flush=True)
+    model_full = train_reranker(training_data, full_features)
+    del training_data
+    gc.collect()
 
-if __name__ == '__main__':
-    pass
+    print(f"Loading {dataset} test candidates...", flush=True)
+    test_df = pl.read_parquet(test_path)
+    
+    print("Scoring test candidates...", flush=True)
+    scores = score_candidates(model_full, test_df, full_features)
+    test_df = test_df.with_columns(pl.Series("score_full", scores))
+
+    print("Formatting predictions...", flush=True)
+    
+    out_dir.mkdir(parents=True, exist_ok=True)
+    txt_path = out_dir / "predictions.txt"
+    zip_path = out_dir / f"{dataset}_submission.zip"
+
+    # Sort by impression_id and score_full descending to compute rank
+    ranked = test_df.select(["impression_id", "position_in_impression", "score_full"]).sort(
+        ["impression_id", "score_full"], descending=[False, True]
+    )
+    
+    # Assign ordinal rank per impression_id
+    ranked = ranked.with_columns(
+        pl.col("score_full").rank("ordinal", descending=True).over("impression_id").alias("rank")
+    )
+    
+    # Order back by original position_in_impression
+    ranked = ranked.sort(["impression_id", "position_in_impression"])
+    
+    # Group by impression_id and collect the ordered ranks
+    final = ranked.group_by("impression_id", maintain_order=True).agg(
+        pl.col("rank")
+    )
+    
+    print(f"Writing to {txt_path}...", flush=True)
+    with open(txt_path, "w") as f:
+        for imp_id, ranks in final.iter_rows():
+            ranks_str = "[" + ",".join(map(str, ranks)) + "]"
+            f.write(f"{imp_id} {ranks_str}\n")
+            
+    print(f"Zipping to {zip_path}...", flush=True)
+    with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+        zipf.write(txt_path, arcname="predictions.txt")
+        
+    txt_path.unlink()
+    
+    print(f"Done! Submission saved at {zip_path}", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("dataset", choices=["mind", "ebnerd"])
+    parser.add_argument("--features-dir", default="data/features")
+    parser.add_argument("--out-dir", default=None)
+    args = parser.parse_args()
+
+    out_dir = Path(args.out_dir) if args.out_dir else Path(args.features_dir)
+    run(args.dataset, Path(args.features_dir), out_dir)
