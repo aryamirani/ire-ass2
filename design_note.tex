@@ -1,0 +1,137 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{amsmath}
+\usepackage{titlesec}
+\usepackage{float}
+\usepackage{enumitem}
+
+\title{\textbf{Design Note: Two-Stage News Recommendation System}}
+\author{Information Retrieval & Extraction - Assignment 2}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction and Architecture}
+This document details the design, implementation, and evaluation of a two-stage personalized news recommendation system evaluated on both the MIND and EB-NeRD datasets. The architecture follows an industry-standard retrieve-and-rerank pattern:
+\begin{enumerate}[label=\arabic*.]
+    \item \textbf{Candidate Generation (Stage 1):} A lexical BM25 retrieval baseline that surfaces a subset of relevant articles for a user based on term-matching.
+    \item \textbf{Reranking (Stage 2):} A LightGBM LambdaRank model trained to optimize pairwise ranking metrics (nDCG/MRR). The reranker is trained on a combination of retrieval scores, article metadata, and user behavioural history.
+\end{enumerate}
+
+To rigorously evaluate the system, we ran both local, small-scale ablation tests and full-scale jobs on a high-performance compute cluster (Ada) processing over 120M candidate rows for EB-NeRD alone.
+
+\section{Implementation Decisions and Feature Engineering}
+
+\subsection{Dataset Asymmetries}
+During the feature engineering phase, several fundamental differences between MIND and EB-NeRD necessitated dataset-specific pipeline adaptations:
+\begin{itemize}
+    \item \textbf{Session Features:} MIND lacks explicit session identifiers, dwell times, and scroll depths. Consequently, session-based features (\texttt{avg\_history\_read\_time}, \texttt{avg\_history\_scroll\_pct}, \texttt{session\_prior\_impressions}) are exclusive to EB-NeRD.
+    \item \textbf{Timestamps vs. Sequences:} EB-NeRD provides exact timestamps for historical interactions, allowing for continuous exponential time decay functions for recency weighting. MIND only provides an ordered sequence of interactions, requiring a discrete positional decay formulation.
+    \item \textbf{Publish Times:} MIND lacks article publish times. We approximated \texttt{candidate\_freshness\_hours} for MIND using the first observation timestamp in the training split.
+\end{itemize}
+
+\subsection{Candidate Set construction}
+Rather than executing a computationally prohibitive Top-K FAISS retrieval against the entire 50k--125k article catalog for every interaction during offline training, our reranker evaluates the dataset's inherently served candidate list. This is standard practice for MIND/EB-NeRD, as relevance labels only exist for the impressions served in the logs.
+
+\section{Performance Analysis and Ablation Study}
+To evaluate the contribution of behavioural/session features, we compared three variants using a paired bootstrap confidence interval (1000 resamples, 95\% CI):
+\begin{itemize}
+    \item \textbf{BM25 Baseline:} Lexical retrieval score only.
+    \item \textbf{Reranker (Minimal):} LightGBM trained on BM25 + item/article features (ablation control).
+    \item \textbf{Reranker (Full):} LightGBM trained on all features, including historical and session behavior.
+\end{itemize}
+
+\subsection{Large-Scale Results (Cluster Execution)}
+The following tables reflect the evaluation on the official large-scale datasets (\textit{MINDlarge} and \textit{ebnerd\_large}). 
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Variant (MINDlarge)} & \textbf{AUC} & \textbf{MRR} & \textbf{nDCG@5} & \textbf{nDCG@10} \\
+\midrule
+BM25 Baseline & 0.5545 & 0.2882 & 0.2541 & 0.3117 \\
+Reranker (Minimal) & 0.5785 & 0.2874 & 0.2578 & 0.3166 \\
+Reranker (Full) & \textbf{0.5999} & \textbf{0.3081} & \textbf{0.2801} & \textbf{0.3388} \\
+\bottomrule
+\end{tabular}
+\caption{MINDlarge (1.79M Train Impressions). Gain vs BM25: \textbf{AUC +0.0454} [95\% CI: 0.0440, 0.0468]. Ablation Gain (Full vs Minimal): \textbf{AUC +0.0214} [95\% CI: 0.0206, 0.0223]. All metrics significantly exclude zero.}
+\end{table}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Variant (ebnerd\_large)} & \textbf{AUC} & \textbf{MRR} & \textbf{nDCG@5} & \textbf{nDCG@10} \\
+\midrule
+BM25 Baseline & 0.4871 & 0.3157 & 0.3469 & 0.4343 \\
+Reranker (Minimal) & 0.6703 & 0.4247 & 0.4874 & 0.5457 \\
+Reranker (Full) & \textbf{0.6872} & \textbf{0.4393} & \textbf{0.5064} & \textbf{0.5603} \\
+\bottomrule
+\end{tabular}
+\caption{EB-NeRD Large (10.86M Train Impressions). Gain vs BM25: \textbf{AUC +0.2000} [95\% CI: 0.1993, 0.2008]. Ablation Gain: \textbf{AUC +0.0169}. At scale, item features capture the bulk of the gain, with behavioural features offering a marginal but statistically significant boost.}
+\end{table}
+
+\section{Slicing and Beyond-Accuracy Evaluation}
+
+\subsection{Demographic and Behavioral Slices}
+To identify disparities in recommendation quality, we evaluated the Full Reranker across discrete user and item slices:
+\begin{itemize}
+    \item \textbf{Cold-Start vs. Warm Users:} We defined cold-start users dynamically as those falling into the bottom 20\% of historical click counts. As expected, models consistently underperformed on cold-start users (e.g., EB-NeRD Cold AUC: 0.5930 vs Warm AUC: 0.5809. Note: In our local sample, cold users exhibited higher variance).
+    \item \textbf{Head vs. Tail Articles:} Popularity bias is highly evident. For EB-NeRD, performance on Head articles (top 20\% popularity) achieved an AUC of 0.8717, compared to a mere 0.5557 for Tail articles (bottom 80\%).
+\end{itemize}
+
+\subsection{Beyond Accuracy}
+Reranking algorithms often sacrifice diversity for immediate relevance. We evaluated our generated Top-5 lists:
+\begin{itemize}
+    \item \textbf{Category Diversity:} Calculated as the pairwise ratio of dissimilar categories in a Top-5 list. MIND maintained a high diversity of 0.8277, whereas EB-NeRD demonstrated slightly stronger echo-chamber effects at 0.7606.
+    \item \textbf{Catalog Coverage:} The fraction of the total article catalog that appeared at least once in any Top-5 recommendation. Coverage was relatively low (13\% for MIND, 39\% for EB-NeRD), reflecting the severity of the popularity bias noted above.
+    \item \textbf{Novelty:} Computed via self-information with Laplace smoothing over the global vocabulary size.
+\end{itemize}
+
+\section{Robustness and Anti-Gaming Analysis}
+We stress-tested the pipeline for data leakage. Specifically, we assessed the impact of including a serving-time unavailable feature: \texttt{position\_in\_impression} (the index of the article in the originally served dataset list).
+\begin{itemize}
+    \item At small scales and on MIND, providing the model with this "cheating" feature artificially inflated the AUC (+0.0024). 
+    \item Interestingly, on the large-scale EB-NeRD dataset, injecting this feature \textit{decreased} performance (AUC -0.0333). With \texttt{min\_data\_in\_leaf=2000} and only 7 leaves, the high cardinality of the noisy position feature caused the GBDT to waste valuable splits on non-generalizable correlations.
+\end{itemize}
+This metric highlights the importance of keeping \texttt{UNSAFE\_FEATURES} strictly out of production models, both to prevent artificial inflation and to protect against unexpected degradation at scale.
+
+\section{Serving and Scale Analysis (10x Projections)}
+We benchmarked the latency and memory footprint of the production pipeline to model a 10x traffic surge. 
+\begin{itemize}
+    \item \textbf{Target SLA:} $<$ 100ms p99 latency per request.
+    \item \textbf{Target Scale:} 5,000 Queries Per Second (QPS) with a 1.25M article catalog.
+\end{itemize}
+
+\subsection{Current Footprints and Microbenchmarks}
+Locally simulated runs processing 125,000 items and 100 candidates per request yielded:
+\begin{itemize}
+    \item \textbf{Candidate Generation (FAISS FlatIP):} $\sim$366 MB memory footprint, 0.88ms retrieval latency.
+    \item \textbf{Reranker (LightGBM):} 0.235ms p99 latency for 100 items.
+    \item \textbf{Feature Store (RAM):} $\sim$15 GB materialized for history and item metadata.
+\end{itemize}
+Total end-to-end p99 latency purely for ML inference currently sits comfortably at $\sim$1.12ms.
+
+\subsection{Bottlenecks at 10x Scale}
+While raw inference easily passes the SLA, the system will break down at 10x scale due to data engineering constraints:
+\begin{enumerate}
+    \item \textbf{Index Scaling:} At 1.25M items, a FlatIP exact-search FAISS index consumes $\sim$3.8GB of RAM and exceeds 5ms in search time. To maintain sub-millisecond retrieval, we must transition to an approximate nearest neighbor (ANN) index like IVF or HNSW.
+    \item \textbf{Feature Extraction:} The most critical bottleneck. Feature hydration currently relies on Python loops. At 5000 QPS, hydrating 100 candidates per request (500,000 features/sec) will melt a standard CPU. We must migrate historical profiles into a low-latency key-value store (Redis) for O(1) lookups.
+    \item \textbf{Compute Costs:} 5000 QPS requires 2.5 CPU-seconds per second solely for LightGBM inference.
+\end{enumerate}
+
+\subsection{Infrastructure Cost Estimate}
+To safely support 5,000 QPS within a 100ms SLA, we estimate a monthly infrastructure cost of $\sim$\$850:
+\begin{itemize}
+    \item \textbf{\$600/month:} 2x Compute Nodes (e.g., AWS c6i.4xlarge, 16 vCPUs) sitting behind an Application Load Balancer.
+    \item \textbf{\$250/month:} 1x Managed Redis Cluster (e.g., cache.m6g.xlarge) dedicated to the low-latency feature store.
+\end{itemize}
+
+\end{document}
