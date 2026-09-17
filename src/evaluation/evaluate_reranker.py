@@ -30,6 +30,7 @@ import polars as pl
 from src.evaluation.metrics import (
     bootstrap_confidence_intervals,
     catalog_coverage,
+    category_diversity,
     evaluate_ranking,
     novelty_score,
     paired_bootstrap_ci,
@@ -240,22 +241,27 @@ def run(dataset: str, features_dir: Path = Path("data/features"), out_dir: Path 
     article_categories = dict(zip(articles_df.get_column("article_id").to_list(), articles_df.get_column(cat_col).to_list()))
 
     novelty_vals = []
+    diversity_vals = []
     all_top5_ids = []
     for impression_id, group in val_df.sort("score_full", descending=True).group_by("impression_id", maintain_order=True):
         top5 = group.sort("score_full", descending=True).head(5).get_column("article_id").to_list()
         novelty_vals.append(novelty_score(top5, train_popularity, total_interactions, total_catalog))
         
         top5_cats = [article_categories.get(aid) for aid in top5]
+        diversity_vals.append(category_diversity(top5_cats))
         
         all_top5_ids.extend(top5)
 
     novelty_mean, novelty_lo, novelty_hi = bootstrap_confidence_intervals(novelty_vals, num_samples=500)
+    diversity_mean, diversity_lo, diversity_hi = bootstrap_confidence_intervals(diversity_vals, num_samples=500)
     coverage = catalog_coverage(all_top5_ids, total_catalog)
     
     print(f"novelty   : {novelty_mean:.4f}  [95% CI {novelty_lo:.4f}, {novelty_hi:.4f}]")
+    print(f"diversity : {diversity_mean:.4f}  [95% CI {diversity_lo:.4f}, {diversity_hi:.4f}]")
     print(f"coverage  : {coverage:.4f}  ({len(set(all_top5_ids))} / {total_catalog} articles ever shown in top-5)")
     results["beyond_accuracy"] = {
         "novelty": {"mean": novelty_mean, "ci_lower": novelty_lo, "ci_upper": novelty_hi},
+        "diversity": {"mean": diversity_mean, "ci_lower": diversity_lo, "ci_upper": diversity_hi},
         "coverage": coverage,
     }
 
