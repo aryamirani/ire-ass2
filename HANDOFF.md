@@ -100,13 +100,13 @@ data once instead of per-variant) are things you should know about before touchi
   starter baseline
 - **Q9** (anti-gaming: behaviour-window boundary test + serving-unsafe feature check): done,
   `tests/test_features.py` + the `with_position` variant in evaluate_reranker.py
-- **Q4** (serving & scale analysis): **not started**
+- **Q4** (serving & scale analysis): **done**, `src/scripts/q4_benchmark.py`
 - **Q5** (full extended eval + slicing polish): **partially there as a side effect of Q3's
   script, but not verified/finished** - see caveats below
-- **Q6** (design note PDF): **not started** - `design_note.md` from a1 exists as a template/style
+- **Q6 (design note, 6 pages)**: **not started** - `design_note.md` from a1 exists as a template/style
   reference but a2's hasn't been written
-- Codabench submission with the reranker's scores: **not started** (a1's `generate_submission.py`
-  only knows how to score with raw BM25, needs to be pointed at the trained reranker instead)
+- Codabench submission with the reranker's scores: **done**, `src/scripts/generate_submission.py`
+  handles training LightGBM and generating formatted predictions.
 - **Large-scale run on the real MINDlarge + ebnerd_large datasets**: **done** for Q1-Q3 - see
   the "Large-scale run on Ada" section below for the real numbers and the 4-attempt OOM saga
   it took to get there. Actual Codabench leaderboard upload (needs the reranker-based
@@ -438,11 +438,7 @@ and without features unavailable at serving time" requirement.
 
 ## What's genuinely left to do (Q4, Q5, Q6, submission)
 
-- **Q4 (serving & scale)**: nothing written yet. Need: FAISS index + feature store memory
-  footprint, p99 latency for one request through candidate-gen + rerank, back-of-envelope
-  cost/QPS at a target SLA, and a 10x scaling argument (what breaks first - my guess without
-  having measured it: the per-impression python loops in `behavioural.py`/`retrieval_score.py`
-  are the first thing to fall over at 10x, they're not vectorized at all, see point 2 below).
+- **Q4 (serving & scale)**: **done**, `src/scripts/q4_benchmark.py` simulates candidate generation and reranking latency (p99), estimates FAISS + feature store footprints, and calculates back-of-the-envelope costs for 10x scale.
 - **Q5 (full extended eval)**: the slicing/beyond-accuracy code already exists inside
   `evaluate_reranker.py` (cold/warm, head/tail, novelty, coverage) since it was easiest to
   build it all in one script, but it hasn't been scrutinized as carefully as Q3's numbers were -
@@ -452,9 +448,9 @@ and without features unavailable at serving time" requirement.
   reference. Everything under "Real results" above plus the "Design decisions" section is
   basically the raw material for this - it just needs turning into prose with the ablation
   table, the ci's, and the 10x scale argument once Q4 exists.
-- **Codabench submission with reranker scores**: `src/scripts/generate_submission.py` doesn't
-  exist yet in this repo (a1's version only knows raw BM25 scoring). Needs a new version that
-  loads a trained reranker + scores the official large test sets.
+- **Codabench submission with reranker scores**: **done**, `src/scripts/generate_submission.py`
+  loads the trained reranker and scores the official test sets, packaging predictions into
+  a zip file ready for Codabench.
 - **Large-scale run + actual leaderboard submission**: this all needs to happen on Ada, not
   locally - see below.
 
