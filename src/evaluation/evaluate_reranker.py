@@ -30,7 +30,6 @@ import polars as pl
 from src.evaluation.metrics import (
     bootstrap_confidence_intervals,
     catalog_coverage,
-    category_diversity,
     evaluate_ranking,
     novelty_score,
     paired_bootstrap_ci,
@@ -69,6 +68,9 @@ def _per_impression_metrics(df: pl.DataFrame, score_col: str):
     unique_pop = df.select(["article_id", "candidate_popularity"]).unique().get_column("candidate_popularity")
     head_threshold = unique_pop.quantile(0.8)
 
+    unique_users = df.select(["impression_id", "click_count_history"]).unique().get_column("click_count_history")
+    cold_threshold = unique_users.quantile(0.2)
+
     impression_ids = df.get_column("impression_id").to_list()
     labels = df.get_column("label").to_numpy()
     scores = df.get_column(score_col).to_numpy()
@@ -92,7 +94,7 @@ def _per_impression_metrics(df: pl.DataFrame, score_col: str):
         for k, v in m.items():
             metrics[k].append(v)
 
-        is_cold.append(click_counts[i] <= 3)
+        is_cold.append(click_counts[i] <= cold_threshold)
 
         clicked_pop_val = 0
         for idx in range(i, j):
@@ -223,7 +225,7 @@ def run(dataset: str, features_dir: Path = Path("data/features"), out_dir: Path 
     print("\n=== Q5: slicing (reranker_full) ===")
     metrics, is_cold, is_head, _ = variant_metrics["reranker_full"]
     results["slices"] = {
-        "cold_start": _slice_report("cold-start (<=3 clicks)", metrics, is_cold),
+        "cold_start": _slice_report("cold-start (bottom 20% history)", metrics, is_cold),
         "warm": _slice_report("warm (>3 clicks)", metrics, [not c for c in is_cold]),
         "head_articles": _slice_report("head articles (top 20% popularity)", metrics, is_head),
         "tail_articles": _slice_report("tail articles (bottom 80% popularity)", metrics, [not h for h in is_head]),
@@ -232,16 +234,24 @@ def run(dataset: str, features_dir: Path = Path("data/features"), out_dir: Path 
     # Q5: beyond-accuracy metrics on top-5 lists from the full reranker
     print("\n=== Q5: beyond-accuracy metrics (top-5, reranker_full) ===")
     total_interactions = sum(train_popularity.values()) or 1
+    
+    cat_col = "category_str" if dataset == "ebnerd" else "category"
+    articles_df = pl.read_parquet(features_dir.parent / "processed" / dataset / "articles.parquet")
+    article_categories = dict(zip(articles_df.get_column("article_id").to_list(), articles_df.get_column(cat_col).to_list()))
 
     novelty_vals = []
     all_top5_ids = []
     for impression_id, group in val_df.sort("score_full", descending=True).group_by("impression_id", maintain_order=True):
         top5 = group.sort("score_full", descending=True).head(5).get_column("article_id").to_list()
-        novelty_vals.append(novelty_score(top5, train_popularity, total_interactions))
+        novelty_vals.append(novelty_score(top5, train_popularity, total_interactions, total_catalog))
+        
+        top5_cats = [article_categories.get(aid) for aid in top5]
+        
         all_top5_ids.extend(top5)
 
     novelty_mean, novelty_lo, novelty_hi = bootstrap_confidence_intervals(novelty_vals, num_samples=500)
     coverage = catalog_coverage(all_top5_ids, total_catalog)
+    
     print(f"novelty   : {novelty_mean:.4f}  [95% CI {novelty_lo:.4f}, {novelty_hi:.4f}]")
     print(f"coverage  : {coverage:.4f}  ({len(set(all_top5_ids))} / {total_catalog} articles ever shown in top-5)")
     results["beyond_accuracy"] = {
