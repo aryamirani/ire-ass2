@@ -45,6 +45,10 @@ AI-generated versus human-authored codebase components.
   real results, design decisions/caveats, and Ada cluster notes for the teammate to continue
   from (Q4, Q5 polish, Q6, submission generation, large-scale Ada run).
 
+### Phase 4: Submission generation
+- **Prompt**: *"Write src/scripts/generate_submission.py to handle LightGBM scoring and Codabench zip packaging."*
+- **Agent Action**: Created `generate_submission.py` which loads test candidate tables, trains the reranker, scores the test candidates, formats the ranks as required (`impression_id [rank1,rank2,...]`), and saves it to a zip file. Also updated `HANDOFF.md` and `AI_USAGE.md` to reflect these changes.
+
 ---
 
 ## 3. Marking of AI-Generated vs. Human-Authored Code
@@ -59,5 +63,6 @@ AI-generated versus human-authored codebase components.
 | `src/models/fast_bm25.py` | Carried over from a1 unchanged | candidate-set-only bm25 scorer |
 | `src/models/reranker.py` | AI-generated, human-tuned hyperparameters | Q2/Q3 lightgbm reranker |
 | `src/evaluation/evaluate_reranker.py` | AI-generated | Q2/Q3/Q5 training, ablation, CI, slicing harness |
+| `src/scripts/generate_submission.py` | AI-generated | End-to-end Codabench submission zip builder using trained LightGBM reranker |
 | `tests/test_features.py` | AI-generated | Q9 anti-gaming tests |
 | `HANDOFF.md` | AI-generated | status/handoff writeup for teammate |
