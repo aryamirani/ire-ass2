@@ -86,7 +86,7 @@ Reranker (Full) & \textbf{0.6872} & \textbf{0.4393} & \textbf{0.5064} & \textbf{
 \subsection{Demographic and Behavioral Slices}
 To identify disparities in recommendation quality, we evaluated the Full Reranker across discrete user and item slices:
 \begin{itemize}
-    \item \textbf{Cold-Start vs. Warm Users:} We defined cold-start users dynamically as those falling into the bottom 20\% of historical click counts. As expected, models consistently underperformed on cold-start users (e.g., EB-NeRD Cold AUC: 0.5930 vs Warm AUC: 0.5809. Note: In our local sample, cold users exhibited higher variance).
+    \item \textbf{Cold-Start vs. Warm Users:} We defined cold-start users dynamically as those falling into the bottom 20\% of historical click counts. Surprisingly, on EB-NeRD, the model achieved a \textit{higher} AUC for cold-start users compared to warm users (Cold AUC: 0.5930 vs Warm AUC: 0.5809), contradicting the typical expectation that models underperform on cold users. This likely reflects higher variance in the cold-start slice or an artifact of the local sampling.
     \item \textbf{Head vs. Tail Articles:} Popularity bias is highly evident. For EB-NeRD, performance on Head articles (top 20\% popularity) achieved an AUC of 0.8002, compared to a mere 0.6679 for Tail articles (bottom 80\%), while overall catalog coverage remained at 32\%.
 \end{itemize}
 
@@ -94,14 +94,14 @@ To identify disparities in recommendation quality, we evaluated the Full Reranke
 Reranking algorithms often sacrifice diversity for immediate relevance. We evaluated our generated Top-5 lists:
 \begin{itemize}
     \item \textbf{Category Diversity:} Calculated as the pairwise ratio of dissimilar categories in a Top-5 list. MIND maintained a high diversity of 0.8277, whereas EB-NeRD demonstrated slightly stronger echo-chamber effects at 0.7606.
-    \item \textbf{Catalog Coverage:} The fraction of the total article catalog that appeared at least once in any Top-5 recommendation. Coverage was relatively low (13\% for MIND, 39\% for EB-NeRD), reflecting the severity of the popularity bias noted above.
+    \item \textbf{Catalog Coverage:} The fraction of the total article catalog that appeared at least once in any Top-5 recommendation. Coverage was relatively low (13\% for MIND, 32\% for EB-NeRD), reflecting the severity of the popularity bias noted above.
     \item \textbf{Novelty:} Computed via self-information with Laplace smoothing over the global vocabulary size.
 \end{itemize}
 
 \section{Robustness and Anti-Gaming Analysis}
 We stress-tested the pipeline for data leakage. Specifically, we assessed the impact of including a serving-time unavailable feature: \texttt{position\_in\_impression} (the index of the article in the originally served dataset list).
 \begin{itemize}
-    \item At small scales and on MIND, providing the model with this "cheating" feature artificially inflated the AUC (+0.0024). 
+    \item On MINDlarge, providing the model with this "cheating" feature artificially inflated the AUC (+0.0024). 
     \item Interestingly, on the large-scale EB-NeRD dataset, injecting this feature \textit{decreased} performance (AUC -0.0333). With \texttt{min\_data\_in\_leaf=2000} and only 7 leaves, the high cardinality of the noisy position feature caused the GBDT to waste valuable splits on non-generalizable correlations.
 \end{itemize}
 This metric highlights the importance of keeping \texttt{UNSAFE\_FEATURES} strictly out of production models, both to prevent artificial inflation and to protect against unexpected degradation at scale.
