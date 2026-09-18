@@ -7,6 +7,7 @@ def run_benchmark(num_items=125000, dim=768, num_queries=1000, top_k=100, num_fe
     print("\n" + "="*50)
     print(" Q4: Serving & Scale Analysis Benchmark ")
     print("="*50)
+    print("\nNOTE: Benchmark executed against synthetic random data and an untrained dummy model, not the production reranker.")
     
     # 1. FAISS Memory & Latency (Candidate Generation)
     print("\n[1] Candidate Generation (Mock Index)")

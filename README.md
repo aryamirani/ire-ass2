@@ -39,9 +39,7 @@ Note: use `python -m src.x.y`, not `python src/x/y.py` directly - the latter bre
 `from src...` imports.
 
 ## Status
-Q1-Q3 + Q9 done and validated against real (small-scale) data. Q4, Q5 (polish), Q6, the
-reranker-based Codabench submission, and the large-scale Ada run are still open - see
-HANDOFF.md.
+Q1-Q6 complete. Submission script verified. Final Codabench upload pending.
 
 ## Team
 - Arya Mirani

@@ -52,7 +52,7 @@ def run(dataset: str, features_dir: Path, out_dir: Path):
     print("Formatting predictions...", flush=True)
     
     out_dir.mkdir(parents=True, exist_ok=True)
-    txt_path = out_dir / "predictions.txt"
+    txt_path = out_dir / "prediction.txt"
     zip_path = out_dir / f"{dataset}_submission.zip"
 
     # Sort by impression_id and score_full descending to compute rank
@@ -81,7 +81,7 @@ def run(dataset: str, features_dir: Path, out_dir: Path):
             
     print(f"Zipping to {zip_path}...", flush=True)
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-        zipf.write(txt_path, arcname="predictions.txt")
+        zipf.write(txt_path, arcname="prediction.txt")
         
     txt_path.unlink()
     

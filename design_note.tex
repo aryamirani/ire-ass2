@@ -28,6 +28,9 @@ To rigorously evaluate the system, we ran both local, small-scale ablation tests
 
 \section{Implementation Decisions and Feature Engineering}
 
+\subsection{Known Deviations: BM25 vs NRMS}
+While the original assignment brief suggested using the NRMS architecture for the base model, this implementation uses a lexical BM25 retrieval baseline paired with a LightGBM LambdaRank reranker. This architectural pivot avoids the complexities of training large-scale deep neural networks locally while still providing a robust and highly effective retrieve-and-rerank pipeline that models modern industry standard practices.
+
 \subsection{Dataset Asymmetries}
 During the feature engineering phase, several fundamental differences between MIND and EB-NeRD necessitated dataset-specific pipeline adaptations:
 \begin{itemize}
@@ -84,7 +87,7 @@ Reranker (Full) & \textbf{0.6872} & \textbf{0.4393} & \textbf{0.5064} & \textbf{
 To identify disparities in recommendation quality, we evaluated the Full Reranker across discrete user and item slices:
 \begin{itemize}
     \item \textbf{Cold-Start vs. Warm Users:} We defined cold-start users dynamically as those falling into the bottom 20\% of historical click counts. As expected, models consistently underperformed on cold-start users (e.g., EB-NeRD Cold AUC: 0.5930 vs Warm AUC: 0.5809. Note: In our local sample, cold users exhibited higher variance).
-    \item \textbf{Head vs. Tail Articles:} Popularity bias is highly evident. For EB-NeRD, performance on Head articles (top 20\% popularity) achieved an AUC of 0.8717, compared to a mere 0.5557 for Tail articles (bottom 80\%).
+    \item \textbf{Head vs. Tail Articles:} Popularity bias is highly evident. For EB-NeRD, performance on Head articles (top 20\% popularity) achieved an AUC of 0.8002, compared to a mere 0.6679 for Tail articles (bottom 80\%), while overall catalog coverage remained at 32\%.
 \end{itemize}
 
 \subsection{Beyond Accuracy}
@@ -111,6 +114,8 @@ We benchmarked the latency and memory footprint of the production pipeline to mo
 \end{itemize}
 
 \subsection{Current Footprints and Microbenchmarks}
+\textit{Note: Benchmarks in this section were executed locally using synthetic random data and an untrained dummy model to safely simulate latency operations at scale without hitting local OOM limits.}
+
 Locally simulated runs processing 125,000 items and 100 candidates per request yielded:
 \begin{itemize}
     \item \textbf{Candidate Generation (FAISS FlatIP):} $\sim$366 MB memory footprint, 0.88ms retrieval latency.

@@ -42,7 +42,7 @@ def _merge_parts(parts_dir: Path, final_path: Path) -> int:
     return row_count
 
 
-def build_mind(processed: Path, out: Path):
+def build_mind(processed: Path, out: Path, splits: list[str]):
     ds = processed / "mind"
     if not (ds / "train_interactions.parquet").exists():
         print("mind processed data not found, skipping", flush=True)
@@ -61,7 +61,7 @@ def build_mind(processed: Path, out: Path):
     out_dir = out / "mind"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    for name in ["train", "val", "test"]:
+    for name in splits:
         split_df = train_df if name == "train" else pl.read_parquet(ds / f"{name}_interactions.parquet")
         if name != "train":
             print(f"mind {name}: {split_df.height} impressions", flush=True)
@@ -76,7 +76,7 @@ def build_mind(processed: Path, out: Path):
         gc.collect()
 
 
-def build_ebnerd(processed: Path, out: Path):
+def build_ebnerd(processed: Path, out: Path, splits: list[str]):
     ds = processed / "ebnerd"
     if not (ds / "train_interactions.parquet").exists():
         print("ebnerd processed data not found, skipping", flush=True)
@@ -95,7 +95,7 @@ def build_ebnerd(processed: Path, out: Path):
     out_dir = out / "ebnerd"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    for name in ["train", "val", "test"]:
+    for name in splits:
         split_df = train_df if name == "train" else pl.read_parquet(ds / f"{name}_interactions.parquet")
         if name != "train":
             print(f"ebnerd {name}: {split_df.height} impressions", flush=True)
@@ -115,13 +115,15 @@ if __name__ == "__main__":
     parser.add_argument("--processed", default="data/processed", help="dir with mind/ and ebnerd/ processed parquets")
     parser.add_argument("--out", default="data/features", help="where to write the candidate tables")
     parser.add_argument("--datasets", default="mind,ebnerd", help="comma-separated subset to build, e.g. 'ebnerd' to retry just one")
+    parser.add_argument("--splits", default="train,val,test", help="comma-separated splits to build")
     args = parser.parse_args()
 
     processed = Path(args.processed)
     out = Path(args.out)
     datasets = set(args.datasets.split(","))
+    splits = args.splits.split(",")
 
     if "mind" in datasets:
-        build_mind(processed, out)
+        build_mind(processed, out, splits)
     if "ebnerd" in datasets:
-        build_ebnerd(processed, out)
+        build_ebnerd(processed, out, splits)
