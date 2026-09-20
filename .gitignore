@@ -11,3 +11,7 @@ venv/
 .ipynb_checkpoints/
 *.egg-info/
 .pytest_cache/
+HANDOFF.md
+design_note.aux
+design_note.log
+design_note.out

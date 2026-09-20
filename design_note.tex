@@ -5,12 +5,10 @@
 \usepackage{booktabs}
 \usepackage{hyperref}
 \usepackage{amsmath}
-\usepackage{titlesec}
 \usepackage{float}
-\usepackage{enumitem}
 
 \title{\textbf{Design Note: Two-Stage News Recommendation System}}
-\author{Information Retrieval & Extraction - Assignment 2}
+\author{Information Retrieval \& Extraction - Assignment 2}
 \date{\today}
 
 \begin{document}
@@ -19,7 +17,7 @@
 
 \section{Introduction and Architecture}
 This document details the design, implementation, and evaluation of a two-stage personalized news recommendation system evaluated on both the MIND and EB-NeRD datasets. The architecture follows an industry-standard retrieve-and-rerank pattern:
-\begin{enumerate}[label=\arabic*.]
+\begin{enumerate}
     \item \textbf{Candidate Generation (Stage 1):} A lexical BM25 retrieval baseline that surfaces a subset of relevant articles for a user based on term-matching.
     \item \textbf{Reranking (Stage 2):} A LightGBM LambdaRank model trained to optimize pairwise ranking metrics (nDCG/MRR). The reranker is trained on a combination of retrieval scores, article metadata, and user behavioural history.
 \end{enumerate}
@@ -60,11 +58,11 @@ The following tables reflect the evaluation on the official large-scale datasets
 \textbf{Variant (MINDlarge)} & \textbf{AUC} & \textbf{MRR} & \textbf{nDCG@5} & \textbf{nDCG@10} \\
 \midrule
 BM25 Baseline & 0.5545 & 0.2882 & 0.2541 & 0.3117 \\
-Reranker (Minimal) & 0.5785 & 0.2874 & 0.2578 & 0.3166 \\
-Reranker (Full) & \textbf{0.5999} & \textbf{0.3081} & \textbf{0.2801} & \textbf{0.3388} \\
+Reranker (Minimal) & 0.5806 & 0.2877 & 0.2583 & 0.3174 \\
+Reranker (Full) & \textbf{0.5991} & \textbf{0.3081} & \textbf{0.2802} & \textbf{0.3390} \\
 \bottomrule
 \end{tabular}
-\caption{MINDlarge (1.79M Train Impressions). Gain vs BM25: \textbf{AUC +0.0454} [95\% CI: 0.0440, 0.0468]. Ablation Gain (Full vs Minimal): \textbf{AUC +0.0214} [95\% CI: 0.0206, 0.0223]. All metrics significantly exclude zero.}
+\caption{MINDlarge (1.79M Train / 223,275 Val Impressions). Gain vs BM25: \textbf{AUC +0.0446} [95\% CI: 0.0432, 0.0462]. Ablation Gain (Full vs Minimal): \textbf{AUC +0.0185} [95\% CI: 0.0176, 0.0193]. All metrics significantly exclude zero.}
 \end{table}
 
 \begin{table}[H]
@@ -78,30 +76,30 @@ Reranker (Minimal) & 0.6703 & 0.4247 & 0.4874 & 0.5457 \\
 Reranker (Full) & \textbf{0.6872} & \textbf{0.4393} & \textbf{0.5064} & \textbf{0.5603} \\
 \bottomrule
 \end{tabular}
-\caption{EB-NeRD Large (10.86M Train Impressions). Gain vs BM25: \textbf{AUC +0.2000} [95\% CI: 0.1993, 0.2008]. Ablation Gain: \textbf{AUC +0.0169}. At scale, item features capture the bulk of the gain, with behavioural features offering a marginal but statistically significant boost.}
+\caption{EB-NeRD Large (10.86M Train / 1,206,389 Val Impressions). Gain vs BM25: \textbf{AUC +0.2000} [95\% CI: 0.1993, 0.2008]. Ablation Gain: \textbf{AUC +0.0169} [95\% CI: 0.0165, 0.0172]. At scale, item features capture the bulk of the gain, with behavioural features offering a marginal but statistically significant boost.}
 \end{table}
 
 \section{Slicing and Beyond-Accuracy Evaluation}
 
 \subsection{Demographic and Behavioral Slices}
-To identify disparities in recommendation quality, we evaluated the Full Reranker across discrete user and item slices:
+To identify disparities in recommendation quality, we evaluated the Full Reranker across discrete user and item slices. Cold-start users are defined dynamically as those falling into the bottom 20\% of historical click counts (a quantile-based threshold, since a fixed small-count cutoff produces an empty slice on EB-NeRD at this scale).
 \begin{itemize}
-    \item \textbf{Cold-Start vs. Warm Users:} We defined cold-start users dynamically as those falling into the bottom 20\% of historical click counts. Surprisingly, on EB-NeRD, the model achieved a \textit{higher} AUC for cold-start users compared to warm users (Cold AUC: 0.5930 vs Warm AUC: 0.5809), contradicting the typical expectation that models underperform on cold users. This likely reflects higher variance in the cold-start slice or an artifact of the local sampling.
-    \item \textbf{Head vs. Tail Articles:} Popularity bias is highly evident. For EB-NeRD, performance on Head articles (top 20\% popularity) achieved an AUC of 0.8002, compared to a mere 0.6679 for Tail articles (bottom 80\%), while overall catalog coverage remained at 32\%.
+    \item \textbf{Cold-Start vs. Warm Users:} The two datasets disagree here, and both directions are real (95\% CIs, not sampling noise). On \textbf{MIND}, cold-start users score lower, as typically expected: AUC 0.5765 [95\% CI 0.5741, 0.5790] (n=50,434) vs. 0.6057 [0.6043, 0.6071] for warm users (n=172,841). On \textbf{EB-NeRD}, the direction flips: cold-start AUC is \textit{higher} at 0.6937 [0.6926, 0.6948] (n=242,533) vs. 0.6855 [0.6850, 0.6860] for warm (n=963,856). We do not have a confirmed mechanism for this reversal; a plausible contributor is that EB-NeRD's cold-start slice still carries recency/session features (dwell time, scroll depth) that MIND's cold-start users lack entirely, but this is an observation, not a validated explanation.
+    \item \textbf{Head vs. Tail Articles:} Popularity bias is evident on both datasets. MIND: head articles (top 20\% popularity) AUC 0.6916 (n=72,596) vs. tail 0.5545 (n=150,679). EB-NeRD: head AUC 0.8002 (n=175,545) vs. tail 0.6679 (n=1,030,844).
 \end{itemize}
 
 \subsection{Beyond Accuracy}
 Reranking algorithms often sacrifice diversity for immediate relevance. We evaluated our generated Top-5 lists:
 \begin{itemize}
-    \item \textbf{Category Diversity:} Calculated as the pairwise ratio of dissimilar categories in a Top-5 list. MIND maintained a high diversity of 0.8277, whereas EB-NeRD demonstrated slightly stronger echo-chamber effects at 0.7606.
-    \item \textbf{Catalog Coverage:} The fraction of the total article catalog that appeared at least once in any Top-5 recommendation. Coverage was relatively low (13\% for MIND, 32\% for EB-NeRD), reflecting the severity of the popularity bias noted above.
-    \item \textbf{Novelty:} Computed via self-information with Laplace smoothing over the global vocabulary size.
+    \item \textbf{Category Diversity:} Calculated as the pairwise ratio of dissimilar categories in a Top-5 list. EB-NeRD is actually the more diverse of the two at this scale, at 0.8073 [95\% CI 0.8069, 0.8076], compared to 0.6508 [0.6495, 0.6521] for MIND.
+    \item \textbf{Catalog Coverage:} The fraction of the total article catalog that appeared at least once in any Top-5 recommendation. Coverage was low for both: 9.8\% for MIND, 32.3\% for EB-NeRD (3,150/9,766 articles that ever appeared as a train candidate), reflecting the severity of the popularity bias noted above.
+    \item \textbf{Novelty:} Computed via self-information with Laplace smoothing over the global vocabulary size. MIND: 15.50 [15.48, 15.51]. EB-NeRD: 19.67 [19.67, 19.68].
 \end{itemize}
 
 \section{Robustness and Anti-Gaming Analysis}
 We stress-tested the pipeline for data leakage. Specifically, we assessed the impact of including a serving-time unavailable feature: \texttt{position\_in\_impression} (the index of the article in the originally served dataset list).
 \begin{itemize}
-    \item On MINDlarge, providing the model with this "cheating" feature artificially inflated the AUC (+0.0024). 
+    \item On MINDlarge, providing the model with this "cheating" feature artificially inflated the AUC (+0.0044 [95\% CI +0.0040, +0.0048]).
     \item Interestingly, on the large-scale EB-NeRD dataset, injecting this feature \textit{decreased} performance (AUC -0.0333). With \texttt{min\_data\_in\_leaf=2000} and only 7 leaves, the high cardinality of the noisy position feature caused the GBDT to waste valuable splits on non-generalizable correlations.
 \end{itemize}
 This metric highlights the importance of keeping \texttt{UNSAFE\_FEATURES} strictly out of production models, both to prevent artificial inflation and to protect against unexpected degradation at scale.

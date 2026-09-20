@@ -58,6 +58,15 @@ def build_mind(processed: Path, out: Path, splits: list[str]):
     popularity = compute_mind_popularity(train_df)
     first_seen = compute_mind_first_seen(train_df)
 
+    if "train" not in splits:
+        # train_df is only needed for the "train" iteration below - if it's not
+        # requested, free it now instead of holding it in memory for the whole
+        # function. matters for ebnerd (see build_ebnerd) more than mind, but
+        # keep both consistent.
+        del train_df
+        train_df = None
+        gc.collect()
+
     out_dir = out / "mind"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -92,10 +101,20 @@ def build_ebnerd(processed: Path, out: Path, splits: list[str]):
     print(f"ebnerd train: {train_df.height} impressions, {articles_df.height} articles", flush=True)
     popularity = compute_ebnerd_popularity(train_df)
 
+    if "train" not in splits:
+        # train_df (10.86M rows, list-type columns) is only needed for the
+        # "train" iteration below. a test-only rebuild (--splits test) was
+        # keeping it alive the whole time on top of history_df/hist_map, which
+        # is what pushed a run to 31.67GB against a 31GB cap and OOM-killed
+        # mid-write, corrupting test_candidates.parquet (job 2701292).
+        del train_df
+        train_df = None
+        gc.collect()
+
     out_dir = out / "ebnerd"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    for name in splits:
+    for i, name in enumerate(splits):
         split_df = train_df if name == "train" else pl.read_parquet(ds / f"{name}_interactions.parquet")
         if name != "train":
             print(f"ebnerd {name}: {split_df.height} impressions", flush=True)
@@ -103,6 +122,19 @@ def build_ebnerd(processed: Path, out: Path, splits: list[str]):
         t0 = time.time()
         parts_dir = out_dir / f"{name}_parts"
         build_ebnerd_candidate_table(split_df, history_df, articles_df, popularity, bm25, article_dict, parts_dir)
+
+        if i == len(splits) - 1:
+            # nothing after the last split's chunk-building needs history_df/
+            # hist_map/bm25/article_dict/articles_df - _merge_parts only reads
+            # the already-written part files. freeing train_df alone (previous
+            # fix) didn't move the peak RSS at all on a retry (still hit
+            # ~31.5-31.7GB against the 31GB cap, job 2703015) - these are the
+            # objects actually held throughout the merge step, on top of
+            # whatever merging 629 part files itself needs.
+            del history_df, articles_df, bm25, article_dict
+            history_df = articles_df = bm25 = article_dict = None
+            gc.collect()
+
         row_count = _merge_parts(parts_dir, out_dir / f"{name}_candidates.parquet")
         print(f"ebnerd {name}: {row_count} candidate rows in {time.time() - t0:.1f}s", flush=True)
 

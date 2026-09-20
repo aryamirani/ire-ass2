@@ -6,13 +6,6 @@ Builds on [Assignment 1](https://github.com/aryamirani/ire_ass1) (lexical + sema
 retrieval on MIND and EB-NeRD) by adding behavioural signals from click-logs, a two-stage
 retrieve-then-rank pipeline, a baseline reproduction + ablation, and a serving/scale analysis.
 
-See **HANDOFF.md** for the full status writeup (what's done, real results, known gaps,
-design decisions, Ada cluster notes). Short version below.
-
-**New to this repo (especially an AI assistant picking this up)?** Read
-**`AGENT_ONBOARDING.md`** first - it covers repo access, data setup, what's safe to build on
-vs. what to leave alone, and git conventions already in place.
-
 ## Directory Structure
 - `data/raw/`, `data/processed/`: symlinked to `../ass1/data/{raw,processed}` - we reuse a1's
   feature store rather than rebuilding it.

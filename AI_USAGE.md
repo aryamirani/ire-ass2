@@ -49,6 +49,18 @@ AI-generated versus human-authored codebase components.
 - **Prompt**: *"Write src/scripts/generate_submission.py to handle LightGBM scoring and Codabench zip packaging."*
 - **Agent Action**: Created `generate_submission.py` which loads test candidate tables, trains the reranker, scores the test candidates, formats the ranks as required (`impression_id [rank1,rank2,...]`), and saves it to a zip file. Also updated `HANDOFF.md` and `AI_USAGE.md` to reflect these changes.
 
+### Phase 5: Large-scale finalization on Ada, Q5 real numbers, submission zips
+- **Prompt**: series of instructions to finish the remaining large-scale work on Ada, get real
+  numbers into the design note, and generate the final Codabench submission zips.
+- **Agent Action**: Connected to the Ada cluster, synced code, and debugged a memory issue in
+  `src/features/build_features.py`'s EB-NeRD candidate-table build (fixed by freeing unused
+  large in-memory tables before the final merge step). Reran `evaluate_reranker.py` for both
+  MIND and EB-NeRD at large scale to get current Q3/Q5 numbers (ablations, CIs, cold-start/
+  warm and head/tail slicing, novelty/coverage/diversity), updated `design_note.tex` with
+  those numbers, fixed a LaTeX compile error and two unused package imports, and ran
+  `generate_submission.py` for both datasets to produce `mind_submission.zip` and
+  `ebnerd_submission.zip`.
+
 ---
 
 ## 3. Marking of AI-Generated vs. Human-Authored Code
