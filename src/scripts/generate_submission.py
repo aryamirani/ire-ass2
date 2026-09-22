@@ -42,43 +42,57 @@ def run(dataset: str, features_dir: Path, out_dir: Path):
     del training_data
     gc.collect()
 
-    print(f"Loading {dataset} test candidates...", flush=True)
-    test_df = pl.read_parquet(test_path)
-    
-    print("Scoring test candidates...", flush=True)
-    scores = score_candidates(model_full, test_df, full_features)
-    test_df = test_df.with_columns(pl.Series("score_full", scores))
+    print(f"Scanning {dataset} test candidates for impression id batches...", flush=True)
+    # bounded-memory batching: score/rank/write one batch of impressions at a
+    # time instead of materializing the whole test table (plus several
+    # full-size sort/rank/group_by copies of it) simultaneously. needed once
+    # the real ebnerd_testset (206M candidate rows) OOM'd the previous
+    # eager, single-shot version at the account's 32GB ceiling - the old
+    # (mislabelled) ~150M-row test table was small enough to get away with
+    # loading it all at once, this one isn't.
+    needed_cols = list(dict.fromkeys(full_features + ["impression_id", "position_in_impression"]))
+    all_impression_ids = (
+        pl.scan_parquet(test_path).select("impression_id").unique().collect().get_column("impression_id").to_list()
+    )
+    all_impression_ids.sort()
+    print(f"{len(all_impression_ids)} test impressions total", flush=True)
 
-    print("Formatting predictions...", flush=True)
-    
+    BATCH_IMPRESSIONS = 500_000
     out_dir.mkdir(parents=True, exist_ok=True)
     txt_path = out_dir / "prediction.txt"
     zip_path = out_dir / f"{dataset}_submission.zip"
 
-    # Sort by impression_id and score_full descending to compute rank
-    ranked = test_df.select(["impression_id", "position_in_impression", "score_full"]).sort(
-        ["impression_id", "score_full"], descending=[False, True]
-    )
-    
-    # Assign ordinal rank per impression_id
-    ranked = ranked.with_columns(
-        pl.col("score_full").rank("ordinal", descending=True).over("impression_id").alias("rank")
-    )
-    
-    # Order back by original position_in_impression
-    ranked = ranked.sort(["impression_id", "position_in_impression"])
-    
-    # Group by impression_id and collect the ordered ranks
-    final = ranked.group_by("impression_id", maintain_order=True).agg(
-        pl.col("rank")
-    )
-    
-    print(f"Writing to {txt_path}...", flush=True)
+    print(f"Scoring and writing to {txt_path} in batches of {BATCH_IMPRESSIONS} impressions...", flush=True)
     with open(txt_path, "w") as f:
-        for imp_id, ranks in final.iter_rows():
-            ranks_str = "[" + ",".join(map(str, ranks)) + "]"
-            f.write(f"{imp_id} {ranks_str}\n")
-            
+        for start in range(0, len(all_impression_ids), BATCH_IMPRESSIONS):
+            batch_ids = all_impression_ids[start:start + BATCH_IMPRESSIONS]
+            batch_df = (
+                pl.scan_parquet(test_path)
+                .filter(pl.col("impression_id").is_in(batch_ids))
+                .select(needed_cols)
+                .collect()
+            )
+
+            scores = score_candidates(model_full, batch_df, full_features)
+            batch_df = batch_df.with_columns(pl.Series("score_full", scores))
+
+            ranked = batch_df.select(["impression_id", "position_in_impression", "score_full"]).sort(
+                ["impression_id", "score_full"], descending=[False, True]
+            )
+            ranked = ranked.with_columns(
+                pl.col("score_full").rank("ordinal", descending=True).over("impression_id").alias("rank")
+            )
+            ranked = ranked.sort(["impression_id", "position_in_impression"])
+            final = ranked.group_by("impression_id", maintain_order=True).agg(pl.col("rank"))
+
+            for imp_id, ranks in final.iter_rows():
+                ranks_str = "[" + ",".join(map(str, ranks)) + "]"
+                f.write(f"{imp_id} {ranks_str}\n")
+
+            del batch_df, ranked, final
+            gc.collect()
+            print(f"  scored {min(start + BATCH_IMPRESSIONS, len(all_impression_ids))}/{len(all_impression_ids)} impressions", flush=True)
+
     print(f"Zipping to {zip_path}...", flush=True)
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
         zipf.write(txt_path, arcname="prediction.txt")

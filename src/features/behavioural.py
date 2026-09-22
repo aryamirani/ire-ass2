@@ -95,7 +95,14 @@ class _ChunkWriter:
     def flush(self):
         if not self.rows:
             return
-        chunk_df = pl.DataFrame(self.rows)
+        # infer_schema_length=None scans every row in the chunk before picking
+        # column types. the default (partial) sample can guess a column as
+        # Null if its first rows happen to all be None (e.g.
+        # candidate_freshness_hours for candidates absent from first_seen),
+        # then crash on a later real float - this only surfaced against the
+        # real MINDlarge_test data, which has many more candidates absent
+        # from train's first_seen than any previously-used split did.
+        chunk_df = pl.DataFrame(self.rows, infer_schema_length=None)
         chunk_df.write_parquet(self.out_dir / f"part-{self.chunk_idx:05d}.parquet")
         self.total_rows += chunk_df.height
         self.chunk_idx += 1

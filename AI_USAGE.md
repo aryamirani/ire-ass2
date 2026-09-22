@@ -61,6 +61,19 @@ AI-generated versus human-authored codebase components.
   `generate_submission.py` for both datasets to produce `mind_submission.zip` and
   `ebnerd_submission.zip`.
 
+### Phase 6: Real official test-set data for both submissions
+- **Prompt**: series of instructions to source the real official blind Codabench test sets and
+  rebuild both submissions against them.
+- **Agent Action**: Identified that the test data used in Phase 5 was not the official blind
+  test set for either dataset. Located a valid local copy of `MINDlarge_test.zip` and used it
+  directly; downloaded the real `ebnerd_testset.zip` from the official S3 bucket onto Ada.
+  Wrote `scripts/build_real_mind_test.py` and `scripts/build_real_ebnerd_test.py` to ingest
+  both into the pipeline's expected schema. Found and fixed two bugs the real data exposed:
+  a schema-inference crash in the shared chunk-writer (`src/features/behavioural.py`) and an
+  out-of-memory failure in `generate_submission.py`'s scoring step, rewritten to process in
+  impression-id batches instead of loading the whole test table at once. Rebuilt both
+  submissions against the real data and updated `design_note.tex`/`HANDOFF.md` accordingly.
+
 ---
 
 ## 3. Marking of AI-Generated vs. Human-Authored Code
@@ -78,3 +91,7 @@ AI-generated versus human-authored codebase components.
 | `src/scripts/generate_submission.py` | AI-generated | End-to-end Codabench submission zip builder using trained LightGBM reranker |
 | `tests/test_features.py` | AI-generated | Q9 anti-gaming tests |
 | `HANDOFF.md` | AI-generated | status/handoff writeup for teammate |
+| `src/scripts/q4_benchmark.py` | AI-generated | Q4 serving/scale synthetic benchmark |
+| `scripts/build_real_mind_test.py`, `scripts/build_real_ebnerd_test.py` | AI-generated | ingest the real official blind Codabench test sets into the pipeline's expected schema |
+| `scripts/*.slurm` | AI-generated | Ada cluster job scripts for the large-scale feature build, evaluation reruns, and submission generation |
+| `design_note.tex` | AI-generated, human-directed content | Q6 design note |
